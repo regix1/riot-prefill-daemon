@@ -33,7 +33,7 @@ public sealed class CacheCommitTests
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "valorant" }, MaxConcurrency = 2 }, NullProgress.Instance);
-        var operation = api.PrefillAsync(run, CancellationToken.None);
+        var operation = api.PrefillAsync(run, null, CancellationToken.None);
         try
         {
             await handler.Bodies["valorant"].Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -69,7 +69,7 @@ public sealed class CacheCommitTests
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "league_of_legends", "valorant" }, MaxConcurrency = 2 }, NullProgress.Instance);
-        var operation = api.PrefillAsync(run, CancellationToken.None);
+        var operation = api.PrefillAsync(run, null, CancellationToken.None);
         try
         {
             await handler.Bodies["league_of_legends"].Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -144,7 +144,7 @@ public sealed class CacheCommitTests
     {
         var directory = Directory.CreateTempSubdirectory("riot-cache-").FullName;
         var cached = Path.Combine(directory, "shared.manifest");
-        var expected = ConcurrentPrefillTests.LocalRequests.Manifest(1);
+        var expected = ConcurrentPrefillTests.LocalRequests.Manifest(1, new[] { new uint[] { 8 } });
         using var budget = new RequestBudget(3);
         using var handler = new HeldManifest(expected);
         var settings = new DownloadSettings(true, false, false, directory);

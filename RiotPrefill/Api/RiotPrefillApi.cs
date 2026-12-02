@@ -425,7 +425,7 @@ public sealed class RiotPrefillApi : IDisposable
     /// <summary>
     /// Runs the prefill operation, emitting structured progress events per product.
     /// </summary>
-    internal async Task<PrefillResult> PrefillAsync(PrefillRun? run, CancellationToken cancellationToken)
+    internal async Task<PrefillResult> PrefillAsync(PrefillRun? run, long? pieceBytes, CancellationToken cancellationToken)
     {
         ThrowIfNotInitialized();
         ThrowIfDisposed();
@@ -471,7 +471,7 @@ public sealed class RiotPrefillApi : IDisposable
                         : run.Options.CachedApps.FirstOrDefault(cached => string.Equals(
                             cached.AppId, patchline.Value, StringComparison.OrdinalIgnoreCase))?.Revision;
                     var outcome = await PrefillPatchlineAsync(patchline, app, versionBefore,
-                        force, progress, operationId, maxConcurrency, cancellationToken);
+                        force, progress, operationId, maxConcurrency, pieceBytes, cancellationToken);
                     totalBytesTransferred += outcome.Bytes;
                     cancellationToken.ThrowIfCancellationRequested();
                     var completedApp = new AppDownloadInfo
@@ -542,7 +542,7 @@ public sealed class RiotPrefillApi : IDisposable
 
     private async Task<PrefillPatchlineOutcome> PrefillPatchlineAsync(Patchline patchline, AppDownloadInfo appInfo,
         string? versionBefore, bool force, IPrefillProgress progress, string operationId, int maxConcurrency,
-        CancellationToken cancellationToken)
+        long? pieceBytes, CancellationToken cancellationToken)
     {
         var console = new ApiConsoleAdapter(progress);
         using var manifestHandler = new ManifestHandler(console, _createClient(), _budget,
@@ -555,13 +555,41 @@ public sealed class RiotPrefillApi : IDisposable
         var manifestPathOnDisk = await manifestHandler.DownloadManifestAsync(manifestUrl, cancellationToken);
         var manifest = new ReleaseManifest(manifestPathOnDisk);
         var downloadQueue = manifestHandler.BuildDownloadQueue(manifest);
-        var requests = downloadQueue.GroupBy(e => e.BundleKey).Select(bundle => new Request(bundle.Key,
-            bundle.OrderBy(e => e.LowerByteRange).Select(e => new ByteRange(e.LowerByteRange, e.UpperByteRange)).ToList())).ToList();
+        // The cache writes one log line per request, when the request ends, so a whole bundle (up to 50 MB) shows
+        // nothing to the manager until it finishes.  A manager whose caches slice every file sends its slice size,
+        // and each bundle is asked for in pieces of that size, one range per request: the cache cannot split a
+        // request naming several ranges and sends the whole bundle for it.  A cache that keeps Riot files whole
+        // fetches the whole bundle for every piece, so without a size the bundle is asked for whole.
+        List<Request> requests;
+        if (pieceBytes is long piece)
+        {
+            // A bundle file is its chunks back to back, then 16 bytes per chunk and 20 more bytes.
+            var bundleBytes = manifest.Bundles.Select(source => new Bundle(source)).ToDictionary(bundle => bundle.Id.Value,
+                bundle => bundle.Chunks.Sum(chunk => (long)chunk.CompressedSize) + 16L * bundle.Chunks.Count + 20);
+            // The first piece of every bundle, then the second, and so on.  A cache whose slices are larger than a
+            // piece makes every piece of a slice wait while one request fetches it, so pieces in flight together come
+            // from different bundles: at 8 MiB slices, bundle by bundle was 94 Mb/s on first fill and this order 533 Mb/s.
+            requests = downloadQueue.Select(e => e.BundleKey).Distinct()
+                .SelectMany(bundleKey => Pieces(bundleKey, bundleBytes[bundleKey], piece))
+                .OrderBy(request => request.ByteRanges[0].Lower).ToList();
+        }
+        else
+        {
+            requests = downloadQueue.GroupBy(e => e.BundleKey).Select(bundle => new Request(bundle.Key,
+                bundle.OrderBy(e => e.LowerByteRange).Select(e => new ByteRange(e.LowerByteRange, e.UpperByteRange)).ToList())).ToList();
+        }
         cancellationToken.ThrowIfCancellationRequested();
         using var downloader = new DownloadHandler(console, patchline, progress, appInfo.AppId, appInfo.Name,
-            _createClient(), _lancacheAddress, _budget, operationId, maxConcurrency, _settings);
+            _createClient(), _lancacheAddress, _budget, operationId, maxConcurrency,
+            pieceBytes is null ? _settings : _settings with { DownloadWholeBundle = false });
         var success = await downloader.DownloadQueuedChunksAsync(requests, cancellationToken, forceRecache: force);
         return new PrefillPatchlineOutcome(downloader.BytesTransferred, liveVersion, false, success);
+
+        static IEnumerable<Request> Pieces(string bundleKey, long bytes, long piece)
+        {
+            for (long start = 0; start < bytes; start += piece)
+                yield return new Request(bundleKey, new List<ByteRange> { new(start, Math.Min(bytes, start + piece) - 1) });
+        }
     }
 
     internal static string Canonicalize(string appId)

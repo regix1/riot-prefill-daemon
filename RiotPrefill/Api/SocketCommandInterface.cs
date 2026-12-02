@@ -308,6 +308,13 @@ public sealed class SocketCommandInterface : IDisposable
         var force = false;
         if (parameters.TryGetValue("force", out var forced) && !bool.TryParse(forced, out force))
             return Reject(request, "invalid-force");
+        long? pieceBytes = null;
+        if (parameters.TryGetValue("pieceBytes", out var pieceText))
+        {
+            if (!long.TryParse(pieceText, NumberStyles.None, CultureInfo.InvariantCulture, out var piece) || piece == 0)
+                return Reject(request, "invalid-piece-size");
+            pieceBytes = piece;
+        }
         var run = new PrefillRun(request.Id, _protocol, new RunOptions
         {
             AppIds = ids,
@@ -326,7 +333,7 @@ public sealed class SocketCommandInterface : IDisposable
                     // address, which works in every network setup without the manager knowing which.
                     await LancacheIpResolver.SendRunProbeAsync(new ApiConsoleAdapter(run), AppConfig.RiotTriggerDomain,
                         request.Id, token);
-                    var result = await _api.PrefillAsync(run, token);
+                    var result = await _api.PrefillAsync(run, pieceBytes, token);
                     if (!result.Success) run.Progress.TryChooseTerminal("failed", "prefill-failed");
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)

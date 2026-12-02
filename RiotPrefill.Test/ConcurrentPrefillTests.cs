@@ -131,6 +131,23 @@ public sealed class ConcurrentPrefillTests
     }
 
     [Test]
+    public async Task PieceSizeFromManager_AsksForTheBundleInRanges()
+    {
+        await using var fixture = await Fixture.StartAsync(4);
+        var id = Guid.NewGuid().ToString();
+        var parameters = fixture.Identity(id);
+        parameters["protocolVersion"] = "2";
+        parameters["appIds"] = JsonSerializer.Serialize(new[] { "valorant" });
+        parameters["pieceBytes"] = "1048576";
+        await fixture.CallAsync("prefill", parameters, id);
+        await fixture.Handler.Bodies["valorant"].Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        fixture.Handler.ReleaseAll();
+        var page = await fixture.TerminalAsync(id);
+        Assert.That(page.GetProperty("operation").GetProperty("state").GetString(), Is.EqualTo("completed"));
+        Assert.That(fixture.Handler.RangedRequests, Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task ProcessBudget_HoldsThroughBodyRead_AndCanceledRunReleasesNextTurn()
     {
         await using var fixture = await Fixture.StartAsync(3, maxRequests: 2);
@@ -326,13 +343,12 @@ public sealed class ConcurrentPrefillTests
             if (uri.Host == "clientconfig.rpg.riotgames.com")
             {
                 var product = Fixture.Products.Single(product => uri.Query.Contains(product, StringComparison.Ordinal));
-                var json = "{\"keystone.products." + product + ".patchlines.live\":{\"platforms\":{\"win\":{\"configurations\":[{\"id\":\"NA\",\"patch_url\":\"https://manifest.invalid/" + product + ".manifest\"}]}}}}";
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ClientConfig(product)) });
             }
             if (uri.Host == "manifest.invalid")
             {
                 var index = Array.FindIndex(Fixture.Products, product => uri.AbsolutePath.Contains(product, StringComparison.Ordinal));
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Manifest((ulong)index + 1)) });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Manifest((ulong)index + 1, new[] { new uint[] { 8 } })) });
             }
             Interlocked.Increment(ref _requests);
             if (request.Headers.Range != null) Interlocked.Increment(ref _ranged);
@@ -349,17 +365,33 @@ public sealed class ConcurrentPrefillTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
         }
 
-        internal static byte[] Manifest(ulong id)
+        // Riot's client config naming one live patchline, whose manifest this handler serves.
+        internal static string ClientConfig(string product) =>
+            "{\"keystone.products." + product + ".patchlines.live\":{\"platforms\":{\"win\":{\"configurations\":[{\"id\":\"NA\",\"patch_url\":\"https://manifest.invalid/" + product + ".manifest\"}]}}}}";
+
+        // Bundle n of the list gets id + n; chunk ids count up from id across every bundle.
+        internal static byte[] Manifest(ulong id, uint[][] bundleChunkSizes)
         {
+            var bundles = new ReleaseManifestBundle[bundleChunkSizes.Length];
+            var chunkId = id;
+            for (var index = 0; index < bundles.Length; index++)
+            {
+                var chunks = new ReleaseManifestBundleChunk[bundleChunkSizes[index].Length];
+                for (var chunk = 0; chunk < chunks.Length; chunk++)
+                {
+                    var size = bundleChunkSizes[index][chunk];
+                    chunks[chunk] = new ReleaseManifestBundleChunk { ID = chunkId++, CompressedSize = size, UncompressedSize = size };
+                }
+                bundles[index] = new ReleaseManifestBundle { ID = id + (ulong)index, Chunks = chunks };
+            }
+            var allChunks = bundles.SelectMany(bundle => bundle.Chunks!).ToArray();
             var body = new ReleaseManifestBody
             {
-                Bundles = new[] { new ReleaseManifestBundle
-                {
-                    ID = id, Chunks = new[] { new ReleaseManifestBundleChunk { ID = id, CompressedSize = 8, UncompressedSize = 8 } }
-                } },
+                Bundles = bundles,
                 Files = new[] { new LeagueToolkit.IO.ReleaseManifestFile.ReleaseManifestFile
                 {
-                    ID = id, Name = "content.bin", Size = 8, ChunkIDs = new[] { id }
+                    ID = id, Name = "content.bin", Size = (uint)allChunks.Sum(chunk => (long)chunk.CompressedSize),
+                    ChunkIDs = allChunks.Select(chunk => chunk.ID).ToArray()
                 } }
             };
             var buffer = new byte[ReleaseManifestBody.Serializer.GetMaxSize(body)];

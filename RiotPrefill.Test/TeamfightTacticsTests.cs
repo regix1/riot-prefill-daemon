@@ -71,7 +71,7 @@ public sealed class TeamfightTacticsTests
                 new List<CachedAppInput> { new() { AppId = Product, Revision = "older.manifest" } }).WaitAsync(Bound);
             Assert.That(status.Apps.Single().IsUpToDate, Is.False);
 
-            var result = await api.PrefillAsync(null, CancellationToken.None).WaitAsync(Bound);
+            var result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(Bound);
 
             Assert.Multiple(() =>
             {

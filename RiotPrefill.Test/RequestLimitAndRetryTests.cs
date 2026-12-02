@@ -109,7 +109,7 @@ public sealed class RequestLimitAndRetryTests
             new RunOptions { AppIds = new[] { "valorant" }, Force = true, MaxConcurrency = 2 }, NullProgress.Instance);
         try
         {
-            await api.PrefillAsync(run, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            await api.PrefillAsync(run, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
             Assert.That(cdn.Queries, Is.EqualTo(new[] { "?nocache=1" }));
         }
