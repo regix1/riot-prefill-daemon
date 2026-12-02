@@ -56,8 +56,7 @@ public sealed class PieceRequestTests
         {
             var uri = request.RequestUri!;
             if (uri.Host == "clientconfig.rpg.riotgames.com")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                    { Content = new StringContent(ConcurrentPrefillTests.LocalRequests.ClientConfig("valorant")) });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ConcurrentPrefillTests.LocalRequests.ClientConfig("valorant")) });
             if (uri.Host == "manifest.invalid")
             {
                 var manifest = ConcurrentPrefillTests.LocalRequests.Manifest(1,
