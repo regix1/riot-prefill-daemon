@@ -15,11 +15,8 @@
         // large bundle can still take as long as it needs while a source that goes quiet gives up.
         private static readonly TimeSpan StalledReadTimeout = TimeSpan.FromSeconds(90);
 
-        // How many requests are in flight at once, and how many may fail with nothing coming back before the
-        // source is treated as down.  Two full waves, so a single bad wave on an otherwise working cache
-        // cannot trip it.
+        // How many requests the command-line run keeps in flight at once.
         private const int MaxConcurrentRequests = 20;
-        private const int FailuresBeforeSourceIsDown = MaxConcurrentRequests * 2;
 
         private readonly string _currentCdn;
 
@@ -34,6 +31,9 @@
         // Cumulative bytes transferred across the whole queue (live byte progress for the API sink).
         private long _bytesTransferred;
         private long _queueTotalBytes;
+        // Set by the first bundle of a download that arrives, in any pass, so a retry pass that gets nothing is not
+        // reported as a source that never served.
+        private volatile bool _anyRequestSucceeded;
         private readonly Stopwatch _progressTimer = new Stopwatch();
 
         /// <summary>
@@ -116,8 +116,12 @@
         /// In the case of any failed downloads, the failed downloads will be retried up to 3 times.  If the downloads fail 3 times, then
         /// false will be returned
         /// </summary>
+        /// <param name="forceRecache">When true, every try, the retries included, asks the cache to fetch its copy again.</param>
         /// <returns>True if all downloads succeeded.  False if any downloads failed 3 times in a row.</returns>
-        public async Task<bool> DownloadQueuedChunksAsync(List<Request> queuedRequests, CancellationToken cancellationToken = default)
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
+            Justification = "The optional Force flag follows the existing cancellation parameter to preserve positional callers.")]
+        public async Task<bool> DownloadQueuedChunksAsync(List<Request> queuedRequests, CancellationToken cancellationToken = default,
+            bool forceRecache = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_settings.SkipDownloads) return true;
@@ -127,6 +131,7 @@
             // the first byte flows. No-op when running interactively (NullProgress).
             _queueTotalBytes = queuedRequests.Sum(e => e.TotalBytes2);
             _bytesTransferred = 0;
+            _anyRequestSucceeded = false;
             _progressTimer.Restart();
             _progress.OnDownloadProgress(new RiotPrefill.Api.DownloadProgressInfo
             {
@@ -144,16 +149,17 @@
             {
                 // Run the initial download
                 var attemptedCount = queuedRequests.Count;
-                failedRequests = await AttemptDownloadAsync(ctx, "Downloading..", queuedRequests, cancellationToken: cancellationToken);
+                failedRequests = await AttemptDownloadAsync(ctx, "Downloading..", queuedRequests, forceRecache, cancellationToken);
 
                 // Handle any failed requests.  When nothing at all got through, the source is down rather
                 // than individual bundles being flaky, so retrying the same list against it only multiplies
-                // the time spent before the user is told.
+                // the time spent before the user is told.  A retry goes through the cache like the first try,
+                // so a copy the cache already holds serves it; only a Force run asks the cache to fetch again.
                 while (failedRequests.Any() && failedRequests.Count < attemptedCount && retryCount < 2)
                 {
                     retryCount++;
                     attemptedCount = failedRequests.Count;
-                    failedRequests = await AttemptDownloadAsync(ctx, $"Retrying  {retryCount}..", failedRequests.ToList(), forceRecache: true, cancellationToken: cancellationToken);
+                    failedRequests = await AttemptDownloadAsync(ctx, $"Retrying  {retryCount}..", failedRequests.ToList(), forceRecache, cancellationToken);
                 }
             });
 
@@ -188,8 +194,14 @@
             double requestTotalSize = requestsToDownload.Sum(e => e.TotalBytes2);
             var progressTask = ctx.AddTask(taskTitle, new ProgressTaskSettings { MaxValue = requestTotalSize });
 
+            // The stall timeout bounds one request, not the walk, so a cache that stopped answering would cost that
+            // timeout on every request still queued.  Two full batches of the run's limit failing in a row, before or
+            // after a success, is a source that stopped serving, so the rest of the queue is abandoned.  Two batches
+            // rather than one, because one batch in flight can fail together on one bad moment and then recover.
+            // "In a row" is in the order requests finish; any success starts the count again.
             var failedRequests = new ConcurrentBag<Request>();
-            var succeededCount = 0;
+            var consecutiveFailures = 0;
+            // Holds 0 while the source serves, and the failure count that tripped the check once it does not.
             var sourceIsDown = 0;
 
             // The budget holds requests in flight to the run's current limit, which can be raised while the run
@@ -203,6 +215,9 @@
                     return;
                 }
 
+                // Two batches of the run's start limit until a permit is held, for a request that fails before it takes one.
+                var failuresBeforeSourceIsDown = _maxConcurrency * 2;
+                IDisposable permit = null;
                 try
                 {
                     // Connect to the lancache server (so it can cache), but keep the real CDN host name as the
@@ -217,14 +232,18 @@
 
                     BuildRangeHeader(request, requestMessage);
 
-                    using var permit = _budget == null ? null : await _budget.AcquireAsync(_operationId, _maxConcurrency, ct);
+                    permit = _budget == null ? null : await _budget.AcquireAsync(_operationId, _maxConcurrency, ct);
 
-                    // The pool is wider than the run's limit, so a worker can wait out both waves for its permit.
+                    // The pool is wider than the run's limit, so a worker can wait out both batches for its permit.
                     if (Volatile.Read(ref sourceIsDown) != 0)
                     {
                         failedRequests.Add(request);
                         return;
                     }
+
+                    // Two batches of the run's current limit, read while this request's permit keeps the run's queue in
+                    // the budget, so a limit changed mid-run moves the threshold with it.
+                    failuresBeforeSourceIsDown = (_budget == null ? _maxConcurrency : _budget.LimitFor(_operationId)) * 2;
 
                     using var response = await _client.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, ct);
                     using Stream responseStream = await response.Content.ReadAsStreamAsync(ct);
@@ -258,7 +277,8 @@
                         });
                     }
 
-                    Interlocked.Increment(ref succeededCount);
+                    _anyRequestSucceeded = true;
+                    Volatile.Write(ref consecutiveFailures, 0);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -272,32 +292,42 @@
                 catch (TimeoutException)
                 {
                     _ansiConsole.LogMarkupError($"Request stalled, no data for {StalledReadTimeout.TotalSeconds} seconds {request.ToString()}");
-                    failedRequests.Add(request);
+                    RecordFailure();
                 }
                 catch (Exception)
                 {
                     _ansiConsole.LogMarkupError($"Request failed {request.ToString()}");
-                    failedRequests.Add(request);
+                    RecordFailure();
                 }
-
-                // Nothing at all has come back from this source.  Walking the rest of the queue would spend
-                // the stall timeout on every remaining request only to reach the same answer, so stop.  A
-                // single success anywhere in this attempt disables the check for the rest of it.
-                if (Volatile.Read(ref succeededCount) == 0 && failedRequests.Count >= FailuresBeforeSourceIsDown)
+                finally
                 {
-                    Volatile.Write(ref sourceIsDown, 1);
+                    // Returned after the failure is counted, so the request that takes this permit next sees the
+                    // source judged down instead of being sent.
+                    permit?.Dispose();
                 }
 
+                // One failed entry and one step of the failures in a row per request.
+                void RecordFailure()
+                {
+                    failedRequests.Add(request);
+                    if (Interlocked.Increment(ref consecutiveFailures) >= failuresBeforeSourceIsDown)
+                    {
+                        Interlocked.CompareExchange(ref sourceIsDown, failuresBeforeSourceIsDown, 0);
+                    }
+                }
             });
 
 
             // Making sure the progress bar is always set to its max value, in-case some unexpected error leaves the progress bar showing as unfinished
             progressTask.Increment(progressTask.MaxValue);
 
-            if (Volatile.Read(ref sourceIsDown) != 0)
+            // Only a download in which nothing arrived, in this pass or an earlier one, throws.  After a success, or
+            // after any byte of a request that then stalled, the source did serve, so the failed and abandoned requests
+            // go back to the caller, which retries them or fails the download.
+            if (Volatile.Read(ref sourceIsDown) != 0 && !_anyRequestSucceeded && BytesTransferred == 0)
             {
                 throw new TimeoutException(
-                    $"Gave up downloading from {_lancacheAddress}.  The first {FailuresBeforeSourceIsDown} requests for {_currentCdn} all failed " +
+                    $"Gave up downloading from {_lancacheAddress}.  The first {Volatile.Read(ref sourceIsDown)} requests for {_currentCdn} all failed " +
                     "and not one byte arrived, so the rest of the queue was abandoned rather than waiting on every remaining file.  " +
                     "Check that the cache is running and that it can reach the internet.");
             }

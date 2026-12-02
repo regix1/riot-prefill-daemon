@@ -244,8 +244,11 @@ public sealed class ConcurrentPrefillTests
         internal string Marker(string product) => Path.Combine(DirectoryPath, $"prefilledVersion-{product}.txt");
 
         // The command interface keeps its API private; the request budget is read through it.
-        internal RequestBudget Budget => ((RiotPrefillApi)typeof(SocketCommandInterface)
-            .GetField("_api", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(_server)!).Budget;
+        internal RequestBudget Budget => BudgetOf(_server);
+
+        internal static RequestBudget BudgetOf(SocketCommandInterface commands)
+            => ((RiotPrefillApi)typeof(SocketCommandInterface)
+                .GetField("_api", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(commands)!).Budget;
         internal Dictionary<string, string> Identity(string id) => new()
         {
             ["operationId"] = id,

@@ -21,8 +21,9 @@ public sealed class DeadSourceWaitingRequestsTests
 {
     private const int ProcessCeiling = 128;
     private const int QueueLength = 400;
-    // CdnRequestManager.cs judges the source down after 40 failed requests (twice its 20 requests).
-    private const int FailuresThatJudgeTheSourceDown = 40;
+    private const int RunLimit = 1;
+    // CdnRequestManager.cs judges the source down after two waves of the run's limit fail in a row.
+    private const int FailuresThatJudgeTheSourceDown = 2 * RunLimit;
 
     /// <summary>
     /// A run whose request limit (1) is far below the process ceiling (128) meets a cache that refuses every
@@ -43,7 +44,7 @@ public sealed class DeadSourceWaitingRequestsTests
                 Interactive = InteractionSupport.No,
                 Out = new AnsiConsoleOutput(TextWriter.Synchronized(TextWriter.Null))
             }),
-            Patchline.LeagueOfLegends, null, null, null, httpClient, "127.0.0.1", budget, "dead-source", 1,
+            Patchline.LeagueOfLegends, null, null, null, httpClient, "127.0.0.1", budget, "dead-source", RunLimit,
             new RiotPrefill.Api.DownloadSettings(false, false, true, Path.GetTempPath()));
         var requests = Enumerable.Range(0, QueueLength)
             .Select(i => new Request($"bundle{i:D4}", new List<ByteRange> { new ByteRange(0, 4095) }))

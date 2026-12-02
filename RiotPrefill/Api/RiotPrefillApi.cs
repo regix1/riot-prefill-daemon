@@ -47,7 +47,7 @@ public sealed class RiotPrefillApi : IDisposable
     public bool IsPrefilling => Volatile.Read(ref _isPrefilling) != 0;
 
     public RiotPrefillApi(IPrefillProgress? progress = null, TimeProvider? clock = null)
-        : this(progress, PrefillProtocol.FromEnvironment(20), () => new HttpClient(), AppConfig.CacheDir, null,
+        : this(progress, PrefillProtocol.FromEnvironment(128), () => new HttpClient(), AppConfig.CacheDir, null,
             null, clock)
     {
     }
@@ -560,7 +560,7 @@ public sealed class RiotPrefillApi : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         using var downloader = new DownloadHandler(console, patchline, progress, appInfo.AppId, appInfo.Name,
             _createClient(), _lancacheAddress, _budget, operationId, maxConcurrency, _settings);
-        var success = await downloader.DownloadQueuedChunksAsync(requests, cancellationToken);
+        var success = await downloader.DownloadQueuedChunksAsync(requests, cancellationToken, forceRecache: force);
         return new PrefillPatchlineOutcome(downloader.BytesTransferred, liveVersion, false, success);
     }
 
@@ -619,6 +619,9 @@ public sealed class RiotPrefillApi : IDisposable
         return (files.Count, files.Sum(e => e.Length));
     }
 
+    // A test replaces the delete to fail it: the folder is a fixed path, and the daemon runs as root.
+    internal static Action<string, bool> DeleteDirectory { get; set; } = Directory.Delete;
+
     public static ClearCacheResult ClearCache()
     {
         var stats = GetCacheStats();
@@ -631,7 +634,7 @@ public sealed class RiotPrefillApi : IDisposable
 
         try
         {
-            Directory.Delete(AppConfig.CacheDir, true);
+            DeleteDirectory(AppConfig.CacheDir, true);
             Directory.CreateDirectory(AppConfig.CacheDir);
             var clearedSize = ByteSize.FromBytes(totalBytes);
             return new ClearCacheResult

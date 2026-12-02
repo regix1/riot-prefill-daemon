@@ -29,7 +29,7 @@ public sealed class SocketCommandInterface : IDisposable
     {
         _progress = new SocketProgress();
         _socketServer = new SocketServer(socketPath, _progress);
-        _protocol = PrefillProtocol.FromEnvironment(20);
+        _protocol = PrefillProtocol.FromEnvironment(128);
         _prefillOperation = new OwnedOperationCoordinator(_protocol.MaxConcurrentRuns);
         _api = new RiotPrefillApi(_progress, _protocol, () => new HttpClient(), AppConfig.CacheDir, null,
             clock: clock);
@@ -39,7 +39,7 @@ public sealed class SocketCommandInterface : IDisposable
     }
 
     public SocketCommandInterface(int tcpPort, TimeProvider? clock = null)
-        : this(tcpPort, PrefillProtocol.FromEnvironment(20), () => new HttpClient(), AppConfig.CacheDir, null,
+        : this(tcpPort, PrefillProtocol.FromEnvironment(128), () => new HttpClient(), AppConfig.CacheDir, null,
             clock: clock)
     {
     }
@@ -300,8 +300,11 @@ public sealed class SocketCommandInterface : IDisposable
         }
         var cachedApps = ParseCachedApps(parameters) ?? [];
         var concurrency = _protocol.MaxConcurrentRequests;
-        if (parameters.TryGetValue("maxConcurrency", out var maximum)
-            && !int.TryParse(maximum, out concurrency)) return Reject(request, "invalid-concurrency");
+        if (parameters.TryGetValue("maxConcurrency", out var maximum))
+        {
+            try { concurrency = PrefillProtocol.ParseRequestLimit(maximum); }
+            catch (ArgumentException) { return Reject(request, "invalid-concurrency"); }
+        }
         var force = false;
         if (parameters.TryGetValue("force", out var forced) && !bool.TryParse(forced, out force))
             return Reject(request, "invalid-force");
@@ -377,6 +380,7 @@ public sealed class SocketCommandInterface : IDisposable
         {
             Id = request.Id,
             Success = result.Success,
+            ErrorCode = result.Success ? null : "clear-failed",
             Data = result,
             Message = result.Message,
             CompletedAt = DateTime.UtcNow

@@ -104,7 +104,7 @@ public sealed class DownloadAbandonTests
             "nothing asked to cancel, so this exception must not be treated as a user cancel");
     }
 
-    private static List<Request> BuildRequests(int count)
+    internal static List<Request> BuildRequests(int count)
     {
         return Enumerable.Range(0, count)
             .Select(i => new Request($"bundle{i:D4}", new List<ByteRange> { new ByteRange(0, 4095) }))
@@ -115,7 +115,7 @@ public sealed class DownloadAbandonTests
     /// Spectre's TestConsole writes into a StringBuilder with no locking, so twenty parallel requests
     /// logging failures at once corrupt it. Serializing writes keeps the harness out of the results.
     /// </summary>
-    private sealed class LockingConsole : IAnsiConsole
+    internal sealed class LockingConsole : IAnsiConsole
     {
         private readonly IAnsiConsole _inner;
         private readonly object _gate = new object();
@@ -170,14 +170,17 @@ public sealed class DownloadAbandonTests
         }
     }
 
-    private sealed class CountingHandler : HttpMessageHandler
+    internal sealed class CountingHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, bool> _shouldSucceed;
+        private readonly Func<HttpContent>? _body;
         private int _requestCount;
 
-        public CountingHandler(Func<HttpRequestMessage, bool> shouldSucceed)
+        // With body given, a request that succeeds answers with the content it returns.
+        public CountingHandler(Func<HttpRequestMessage, bool> shouldSucceed, Func<HttpContent>? body = null)
         {
             _shouldSucceed = shouldSucceed;
+            _body = body;
         }
 
         public int RequestCount => Volatile.Read(ref _requestCount);
@@ -192,7 +195,7 @@ public sealed class DownloadAbandonTests
 
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new ByteArrayContent(new byte[4096])
+                Content = _body?.Invoke() ?? new ByteArrayContent(new byte[4096])
             });
         }
     }
