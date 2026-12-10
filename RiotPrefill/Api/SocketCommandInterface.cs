@@ -354,7 +354,7 @@ public sealed class SocketCommandInterface : IDisposable
                 Id = request.Id,
                 Success = true,
                 Data = new PrefillStart(true, request.Id, _protocol.DaemonInstanceId,
-                    admission.Replayed ? admission.Operation!.State : "started")
+                    admission.Replayed ? admission.Operation!.State : "running")
             }
             : Reject(request, admission.Error!);
     }
@@ -668,7 +668,7 @@ public sealed class SocketCommandInterface : IDisposable
             OnLog(LogLevel.Error, message);
             BroadcastProgress(new PrefillProgressUpdate
             {
-                State = "error",
+                State = "failed",
                 ErrorMessage = message,
                 UpdatedAt = DateTime.UtcNow
             });

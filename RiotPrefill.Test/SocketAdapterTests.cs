@@ -114,6 +114,27 @@ public sealed class SocketAdapterTests
         Assert.That(debugLines.Any(line => line.Contains("visible", StringComparison.Ordinal)), Is.True);
     }
 
+    [Test]
+    public async Task SocketProgress_ErrorBroadcastsFailedState()
+    {
+        await using var server = new SocketServer(0, NullProgress.Instance);
+        server.OnCommand = (request, _) => Task.FromResult(new CommandResponse { Id = request.Id, Success = true });
+        await server.StartAsync();
+        await using var client = await FramedClient.ConnectAsync(server.BoundTcpPort);
+        await client.SendAsync(new CommandRequest { Id = "status-1", Type = "status" });
+        var status = await client.ReadAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.That(status.GetProperty("id").GetString(), Is.EqualTo("status-1"));
+
+        new SocketCommandInterface.SocketProgress(_ => { }, DaemonLogLevel.Info) { SocketServer = server }
+            .OnError("failure");
+
+        var progress = await client.ReadAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.That(progress.GetProperty("type").GetString(), Is.EqualTo("progress"));
+        Assert.That(progress.GetProperty("data").GetProperty("state").GetString(), Is.EqualTo("failed"));
+
+        await server.StopAsync();
+    }
+
     internal sealed class FramedClient : IAsyncDisposable
     {
         private readonly TcpClient _client;

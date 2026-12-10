@@ -155,7 +155,7 @@ public sealed class PrefillRunTests
         first["appIds"] = JsonSerializer.Serialize(new[] { product });
         first["cachedApps"] = "[]";
         Assert.That((await fixture.CallAsync("prefill", first, firstId)).GetProperty("success").GetBoolean(), Is.True);
-        Assert.That((await fixture.TerminalAsync(firstId)).GetProperty("items")[0].GetProperty("result").GetString(), Is.EqualTo("success"));
+        Assert.That((await fixture.TerminalAsync(firstId)).GetProperty("items")[0].GetProperty("result").GetString(), Is.EqualTo("completed"));
         Assert.That(fixture.Handler.ContentRequests, Is.EqualTo(1));
 
         var secondId = Guid.NewGuid().ToString();

@@ -30,7 +30,11 @@ public sealed class ConcurrentPrefillTests
         await using var fixture = await Fixture.StartAsync(3);
         var ids = Fixture.Products.Select(_ => Guid.NewGuid().ToString()).ToArray();
         for (var i = 0; i < ids.Length; i++)
-            Assert.That((await fixture.StartRunAsync(ids[i], Fixture.Products[i])).GetProperty("success").GetBoolean(), Is.True);
+        {
+            var start = await fixture.StartRunAsync(ids[i], Fixture.Products[i]);
+            Assert.That(start.GetProperty("success").GetBoolean(), Is.True);
+            Assert.That(start.GetProperty("data").GetProperty("state").GetString(), Is.EqualTo("running"));
+        }
         await Task.WhenAll(fixture.Handler.Bodies.Values.Select(body => body.Entered.Task)).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.That(fixture.Handler.ActiveBodies, Is.EqualTo(3));
 
@@ -66,7 +70,7 @@ public sealed class ConcurrentPrefillTests
         {
             var page = await fixture.TerminalAsync(id);
             Assert.That(page.GetProperty("operation").GetProperty("state").GetString(), Is.EqualTo("completed"));
-            Assert.That(page.GetProperty("items")[0].GetProperty("result").GetString(), Is.EqualTo("success"));
+            Assert.That(page.GetProperty("items")[0].GetProperty("result").GetString(), Is.EqualTo("completed"));
         }
         Assert.That(File.Exists(fixture.Marker(Fixture.Products[0])), Is.False);
         Assert.That(File.Exists(fixture.Marker(Fixture.Products[1])), Is.True);

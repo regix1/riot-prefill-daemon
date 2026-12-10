@@ -76,7 +76,7 @@ public sealed class CacheCommitTests
             handler.Bodies["league_of_legends"].Release.TrySetResult();
             await handler.Bodies["valorant"].Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var committed = run.Progress.GetPage().Items[0];
-            Assert.That(committed.Result, Is.EqualTo("success"));
+            Assert.That(committed.Result, Is.EqualTo("completed"));
             Assert.That(await File.ReadAllTextAsync(Path.Combine(directory, "prefilledVersion-league_of_legends.txt")),
                 Is.EqualTo("league_of_legends.manifest"));
             Assert.That(run.Progress.TryChooseTerminal("canceled"), Is.True);
@@ -84,7 +84,7 @@ public sealed class CacheCommitTests
             await operation.WaitAsync(TimeSpan.FromSeconds(5));
             await run.CompleteAsync();
             var page = run.Progress.GetPage();
-            Assert.That(page.Items[0].Result, Is.EqualTo("success"));
+            Assert.That(page.Items[0].Result, Is.EqualTo("completed"));
             Assert.That(page.Items[1].Result, Is.EqualTo("canceled"));
             Assert.That(page.Operation.CompletedApps, Is.EqualTo(1));
             Assert.That(page.Operation.CanceledApps, Is.EqualTo(1));

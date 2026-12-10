@@ -72,7 +72,7 @@ internal sealed class PrefillRun : IPrefillProgress
     {
         var outcome = result switch
         {
-            AppDownloadResult.Success => "success",
+            AppDownloadResult.Success => "completed",
             AppDownloadResult.AlreadyUpToDate => "already_cached",
             AppDownloadResult.Skipped => "skipped",
             _ => "failed"
