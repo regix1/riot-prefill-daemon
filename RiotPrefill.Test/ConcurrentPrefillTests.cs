@@ -256,7 +256,8 @@ public sealed class ConcurrentPrefillTests
             fixture._protocol = new PrefillProtocol(20, maxRuns.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 maxRequests.ToString(System.Globalization.CultureInfo.InvariantCulture));
             fixture._server = new SocketCommandInterface(0, fixture._protocol,
-                () => new HttpClient(fixture.Handler, false), fixture.DirectoryPath, "127.0.0.1", replace);
+                () => new HttpClient(fixture.Handler, false), fixture.DirectoryPath, fixture.DirectoryPath, "127.0.0.1",
+                replace);
             await fixture._server.StartAsync();
             fixture._client = await SocketAdapterTests.FramedClient.ConnectAsync(fixture._server.BoundTcpPort);
             return fixture;

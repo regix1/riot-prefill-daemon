@@ -29,6 +29,8 @@ namespace RiotPrefill
         {
             try
             {
+                // Set inside the try: this is the first touch of AppConfig, whose static constructor creates folders and can throw.
+                FileLogger.LogFilePath = Path.Combine(AppConfig.CacheDir, "app.log");
                 OperatingSystemUtils.DetectDoubleClickOnWindows("RiotPrefill");
 
                 var cliArgs = ParseHiddenFlags();
@@ -61,6 +63,9 @@ namespace RiotPrefill
         {
             try
             {
+                // Set inside the try: this is the first touch of AppConfig, whose static constructor creates folders and can throw.
+                // The cache folder is a volume, so the log stays out of the container's own layer and is cleared with the cache.
+                FileLogger.LogFilePath = Path.Combine(AppConfig.CacheDir, "app.log");
                 ParseHiddenFlags();
 
                 Console.WriteLine($"RiotPrefill daemon v{ThisAssembly.Info.InformationalVersion}");
@@ -108,7 +113,8 @@ namespace RiotPrefill
             catch (Exception e)
             {
                 Console.WriteLine($"Fatal error: {e.Message}");
-                if (AppConfig.VerboseLogs)
+                // Not AppConfig: when its static constructor is what failed, reading it here throws again.
+                if (AnsiConsoleExtensions.WriteVerboseLogs)
                 {
                     Console.WriteLine(e.StackTrace);
                 }

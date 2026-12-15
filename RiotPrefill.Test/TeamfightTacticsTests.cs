@@ -49,7 +49,7 @@ public sealed class TeamfightTacticsTests
         using var handler = new RecordedRiot();
         // One request slot, so a lookup that asked for a second permit while holding the first would never finish.
         using var api = new RiotPrefillApi(NullProgress.Instance, new PrefillProtocol(20, "1", "1"),
-            () => new HttpClient(handler, false), directory, "127.0.0.1");
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1");
         try
         {
             await api.InitializeAsync();

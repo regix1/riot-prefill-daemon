@@ -28,7 +28,6 @@ public sealed class RiotPrefillApi : IDisposable
     private readonly IPrefillProgress _progress;
     private readonly IAnsiConsole _console;
 
-    private List<string>? _selectedAppsCache;
     private bool _isInitialized;
     private bool _isDisposed;
 
@@ -41,19 +40,20 @@ public sealed class RiotPrefillApi : IDisposable
     private readonly Func<HttpClient> _createClient;
     private readonly string? _lancacheAddress;
     private readonly DownloadSettings _settings;
+    private readonly string _configDirectory;
     private readonly Action<string, string>? _replace;
     private readonly TimeProvider _clock;
 
     public bool IsPrefilling => Volatile.Read(ref _isPrefilling) != 0;
 
     public RiotPrefillApi(IPrefillProgress? progress = null, TimeProvider? clock = null)
-        : this(progress, PrefillProtocol.FromEnvironment(128), () => new HttpClient(), AppConfig.CacheDir, null,
-            null, clock)
+        : this(progress, PrefillProtocol.FromEnvironment(128), () => new HttpClient(), AppConfig.CacheDir,
+            AppConfig.ConfigDir, null, null, clock)
     {
     }
 
     internal RiotPrefillApi(IPrefillProgress? progress, PrefillProtocol protocol,
-        Func<HttpClient> createClient, string cacheDirectory, string? lancacheAddress,
+        Func<HttpClient> createClient, string cacheDirectory, string configDirectory, string? lancacheAddress,
         Action<string, string>? replace = null, TimeProvider? clock = null)
     {
         _progress = progress ?? NullProgress.Instance;
@@ -62,6 +62,7 @@ public sealed class RiotPrefillApi : IDisposable
         _createClient = createClient;
         _lancacheAddress = lancacheAddress;
         _settings = new DownloadSettings(false, true, AppConfig.NoLocalCache, cacheDirectory);
+        _configDirectory = configDirectory;
         _replace = replace;
         _clock = clock ?? TimeProvider.System;
         Directory.CreateDirectory(cacheDirectory);
@@ -112,14 +113,22 @@ public sealed class RiotPrefillApi : IDisposable
         ThrowIfNotInitialized();
         ThrowIfDisposed();
 
-        if (_selectedAppsCache != null)
+        string? json;
+        lock (SelectedAppsLock)
         {
-            _progress.OnLog(LogLevel.Info, $"GetSelectedApps: Returning {_selectedAppsCache.Count} cached apps");
-            return _selectedAppsCache.ToList();
+            json = File.Exists(SelectedAppsPath) ? File.ReadAllText(SelectedAppsPath) : null;
         }
 
-        // Riot has no persisted selection file wired up in the upstream tool; default to the full
-        // catalog so a fresh daemon still has something to prefill / size.
+        if (json != null)
+        {
+            List<string> saved = JsonSerializer.Deserialize(json, SerializationContext.Default.ListString)
+                ?? throw new InvalidDataException("Selected products must be a JSON array.");
+            _progress.OnLog(LogLevel.Info, $"GetSelectedApps: Returning {saved.Count} saved apps");
+            return saved;
+        }
+
+        // Until a selection is saved, the full catalog counts as selected so a fresh daemon still has something to
+        // prefill / size.
         var all = AllPatchlines.Select(p => p.Value).ToList();
         _progress.OnLog(LogLevel.Info, $"GetSelectedApps: No selection set, defaulting to all {all.Count} products");
         return all;
@@ -133,9 +142,31 @@ public sealed class RiotPrefillApi : IDisposable
         var appIdList = appIds
             .Where(id => ResolvePatchline(id) != null)
             .ToList();
-        _selectedAppsCache = appIdList;
+        string json = JsonSerializer.Serialize(appIdList, SerializationContext.Default.ListString);
+        lock (SelectedAppsLock)
+        {
+            // A reader sees the old file or the new one whole, never a half-written one.
+            string tempPath = SelectedAppsPath + ".tmp";
+            try
+            {
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, SelectedAppsPath, overwrite: true);
+            }
+            catch
+            {
+                // A failed save leaves no partial copy in the config folder.
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+                throw;
+            }
+        }
         _progress.OnLog(LogLevel.Info, $"Set {appIdList.Count} apps for prefill");
     }
+
+    // The config folder outlives a container recreate; the cache folder does not.
+    private string SelectedAppsPath => Path.Combine(_configDirectory, "selectedAppsToPrefill.json");
+
+    // The socket server handles clients concurrently, so saves and reads of the selection file take turns.
+    private static readonly object SelectedAppsLock = new object();
 
     /// <summary>
     /// Reports cache status by comparing the Manager's stored revision with the current live
@@ -620,7 +651,7 @@ public sealed class RiotPrefillApi : IDisposable
     }
 
     private string PrefillMarkerPath(string slug)
-        => Path.Combine(_settings.CacheDirectory, $"prefilledVersion-{slug}.txt");
+        => Path.Combine(_configDirectory, $"prefilledVersion-{slug}.txt");
 
     private bool HasPrefillMarker(string slug)
         => File.Exists(PrefillMarkerPath(slug));
@@ -643,7 +674,10 @@ public sealed class RiotPrefillApi : IDisposable
         if (!cacheDir.Exists)
             return null;
 
-        var files = cacheDir.EnumerateFiles("*.*", SearchOption.AllDirectories).ToList();
+        // The daemon's own log lives in this folder but is not cache.
+        List<FileInfo> files = cacheDir.EnumerateFiles("*.*", SearchOption.AllDirectories)
+            .Where(file => file.FullName != FileLogger.LogFilePath)
+            .ToList();
         return (files.Count, files.Sum(e => e.Length));
     }
 
@@ -662,7 +696,15 @@ public sealed class RiotPrefillApi : IDisposable
 
         try
         {
-            DeleteDirectory(AppConfig.CacheDir, true);
+            try
+            {
+                DeleteDirectory(AppConfig.CacheDir, true);
+            }
+            // The log goes with the cache. A line logged during the delete writes the log back, and then only the folder
+            // itself cannot be removed; every cache file is already gone.
+            catch (IOException) when (Directory.EnumerateFileSystemEntries(AppConfig.CacheDir).All(entry => entry == FileLogger.LogFilePath))
+            {
+            }
             Directory.CreateDirectory(AppConfig.CacheDir);
             var clearedSize = ByteSize.FromBytes(totalBytes);
             return new ClearCacheResult

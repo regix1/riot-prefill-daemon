@@ -24,7 +24,7 @@ public sealed class PieceRequestTests
         // One request at a time, so the requests arrive in the order the download queue holds them.
         var protocol = new PrefillProtocol(1, "1", "1");
         using var api = new RiotPrefillApi(NullProgress.Instance, protocol,
-            () => new HttpClient(handler, false), directory, "127.0.0.1");
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1");
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "valorant" }, MaxConcurrency = 1 }, NullProgress.Instance);

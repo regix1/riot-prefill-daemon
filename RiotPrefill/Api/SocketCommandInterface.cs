@@ -31,29 +31,29 @@ public sealed class SocketCommandInterface : IDisposable
         _socketServer = new SocketServer(socketPath, _progress);
         _protocol = PrefillProtocol.FromEnvironment(128);
         _prefillOperation = new OwnedOperationCoordinator(_protocol.MaxConcurrentRuns);
-        _api = new RiotPrefillApi(_progress, _protocol, () => new HttpClient(), AppConfig.CacheDir, null,
-            clock: clock);
+        _api = new RiotPrefillApi(_progress, _protocol, () => new HttpClient(), AppConfig.CacheDir, AppConfig.ConfigDir,
+            null, clock: clock);
         _socketServer.OnCommand = HandleCommandAsync;
 
         _progress.SocketServer = _socketServer;
     }
 
     public SocketCommandInterface(int tcpPort, TimeProvider? clock = null)
-        : this(tcpPort, PrefillProtocol.FromEnvironment(128), () => new HttpClient(), AppConfig.CacheDir, null,
-            clock: clock)
+        : this(tcpPort, PrefillProtocol.FromEnvironment(128), () => new HttpClient(), AppConfig.CacheDir,
+            AppConfig.ConfigDir, null, clock: clock)
     {
     }
 
     internal SocketCommandInterface(int tcpPort, PrefillProtocol protocol, Func<HttpClient> createClient,
-        string cacheDirectory, string? lancacheAddress, Action<string, string>? replace = null,
+        string cacheDirectory, string configDirectory, string? lancacheAddress, Action<string, string>? replace = null,
         TimeProvider? clock = null)
     {
         _protocol = protocol;
         _prefillOperation = new OwnedOperationCoordinator(protocol.MaxConcurrentRuns);
         _progress = new SocketProgress();
         _socketServer = new SocketServer(tcpPort, _progress);
-        _api = new RiotPrefillApi(_progress, protocol, createClient, cacheDirectory, lancacheAddress, replace,
-            clock);
+        _api = new RiotPrefillApi(_progress, protocol, createClient, cacheDirectory, configDirectory, lancacheAddress,
+            replace, clock);
         _socketServer.OnCommand = HandleCommandAsync;
         _progress.SocketServer = _socketServer;
     }

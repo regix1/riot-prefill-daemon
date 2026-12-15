@@ -40,7 +40,7 @@ namespace RiotPrefill.Settings
         /// <summary>
         /// Contains user configuration.  Should not be deleted, doing so will reset the app back to defaults.
         /// </summary>
-        private static readonly string ConfigDir = Path.Combine(AppContext.BaseDirectory, "Config");
+        public static readonly string ConfigDir = Path.Combine(AppContext.BaseDirectory, "Config");
 
         #region Debugging
 

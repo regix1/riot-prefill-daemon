@@ -263,7 +263,7 @@ public sealed class PrefillRunTests
         params string[] selected)
     {
         var api = new RiotPrefillApi(NullProgress.Instance, new PrefillProtocol(20),
-            () => new HttpClient(handler, false), directory, "127.0.0.1");
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1");
         await api.InitializeAsync();
         api.SetSelectedApps(selected);
         return api;

@@ -25,7 +25,7 @@ public sealed class CacheCommitTests
         var protocol = new PrefillProtocol(20);
         var replacements = 0;
         using var api = new RiotPrefillApi(NullProgress.Instance, protocol,
-            () => new HttpClient(handler, false), directory, "127.0.0.1", (source, target) =>
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1", (source, target) =>
             {
                 if (target == marker) Interlocked.Increment(ref replacements);
                 File.Move(source, target, true);
@@ -65,7 +65,7 @@ public sealed class CacheCommitTests
         using var handler = new ConcurrentPrefillTests.LocalRequests();
         var protocol = new PrefillProtocol(20);
         using var api = new RiotPrefillApi(NullProgress.Instance, protocol,
-            () => new HttpClient(handler, false), directory, "127.0.0.1");
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1");
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "league_of_legends", "valorant" }, MaxConcurrency = 2 }, NullProgress.Instance);

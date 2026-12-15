@@ -103,7 +103,7 @@ public sealed class RequestLimitAndRetryTests
         using var cdn = new CacheQueryRecorder(content);
         var protocol = new PrefillProtocol(20);
         using var api = new RiotPrefillApi(NullProgress.Instance, protocol,
-            () => new HttpClient(cdn, false), directory, CacheAddress);
+            () => new HttpClient(cdn, false), directory, directory, CacheAddress);
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "valorant" }, Force = true, MaxConcurrency = 2 }, NullProgress.Instance);

@@ -365,6 +365,7 @@ public sealed class CacheStatusTests
             PrefillProtocol.FromEnvironment(20),
             () => new HttpClient(handler, disposeHandler: false),
             cache.Path,
+            cache.Path,
             null,
             clock: clock);
         await socket.StartAsync();
@@ -476,7 +477,7 @@ public sealed class CacheStatusTests
 
     private static RiotPrefillApi CreateApi(string cacheDirectory, QueueHandler handler, TimeProvider clock)
         => new(null, PrefillProtocol.FromEnvironment(20),
-            () => new HttpClient(handler, disposeHandler: false), cacheDirectory, null, clock: clock);
+            () => new HttpClient(handler, disposeHandler: false), cacheDirectory, cacheDirectory, null, clock: clock);
 
     private static CachedAppInput Input(string appId, string? revision)
         => new() { AppId = appId, Revision = revision };
