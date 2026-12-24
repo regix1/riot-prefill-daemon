@@ -10,7 +10,7 @@
     {
         // Utility properties to make working with this response easier
         public string DownloadUrl => _DownloadInfo.url;
-        public Version Version => _Release.Version;
+        public Version Version => _Release?.Version;
 
 
 
@@ -41,10 +41,16 @@
                 {
                     // League ids read "16.22.8348910+branch", Teamfight Tactics ids read
                     // "rls-18.6.0.5895859.Set18FullPC.Shipping.live"; both start with the numeric version.
-                    var artifactVersionIdAsString = labels.riotartifact_version_id.values.First();
+                    string artifactVersionIdAsString = labels?.riotartifact_version_id?.values?.FirstOrDefault();
+                    // Stays null for a release without a version label
+                    if (artifactVersionIdAsString == null) { return null; }
                     var split = artifactVersionIdAsString.Split("+");
                     var numbered = split[0].StartsWith("rls-") ? split[0]["rls-".Length..] : split[0];
-                    _version = Version.Parse(string.Join('.', numbered.Split('.').Take(4)));
+                    // Stays null for a text that is no version
+                    if (Version.TryParse(string.Join('.', numbered.Split('.').Take(4)), out Version parsedVersion))
+                    {
+                        _version = parsedVersion;
+                    }
                 }
                 return _version;
             }

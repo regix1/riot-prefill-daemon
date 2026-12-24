@@ -23,9 +23,9 @@ namespace RiotPrefill.Test;
 [NonParallelizable]
 public sealed class TeamfightTacticsTests
 {
-    private const string Product = "teamfighttactics";
-    private const string NewestManifest = "C00FB038C03890EE.manifest";
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    internal const string Product = "teamfighttactics";
+    internal const string NewestManifest = "C00FB038C03890EE.manifest";
+    internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
     private static readonly string Recordings =
         Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "TeamfightTactics");
 
@@ -93,22 +93,94 @@ public sealed class TeamfightTacticsTests
         }
     }
 
+    [TestCase("rls-next.Set18.Shipping.live")]
+    [TestCase("rls-18.Set18.Shipping.live")]
+    public async Task OneReleaseWithAnUnreadableVersionLeavesTheHighestReadableOne(string version)
+    {
+        string directory = Directory.CreateTempSubdirectory("riot-tft-").FullName;
+        using var handler = new RecordedRiot(releases =>
+        {
+            JsonNode older = releases.Single(release => (string?)release!["release"]!["id"] == "A4250A4912E4118B")!;
+            older["release"]!["labels"]!["riot:artifact_version_id"]!["values"] = new JsonArray(version);
+        });
+        using var api = new RiotPrefillApi(NullProgress.Instance, new PrefillProtocol(20, "1", "1"),
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1");
+        try
+        {
+            await api.InitializeAsync();
+            api.SetSelectedApps(new[] { Product });
+
+            SelectedAppsStatus selected = await api.GetSelectedAppsStatusAsync(null).WaitAsync(Bound);
+            Assert.That(selected.Apps.Single().DownloadSize, Is.GreaterThan(0));
+
+            CacheStatusResult status = await api.CheckCacheStatusAsync(
+                new List<CachedAppInput> { new() { AppId = Product, Revision = NewestManifest } }).WaitAsync(Bound);
+            Assert.That(status.Apps.Single().IsUpToDate, Is.True);
+
+            PrefillResult result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(Bound);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True, result.ErrorMessage);
+                Assert.That(handler.ManifestNames.Distinct(), Is.EqualTo(new[] { NewestManifest }));
+            });
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Test]
+    public async Task ReleasesWithoutOneReadableVersionFailTheGame()
+    {
+        string directory = Directory.CreateTempSubdirectory("riot-tft-").FullName;
+        using var handler = new RecordedRiot(releases =>
+        {
+            foreach (JsonNode? release in releases)
+            {
+                release!["release"]!["labels"]!["riot:artifact_version_id"]!["values"] =
+                    new JsonArray("rls-next.Set18.Shipping.live");
+            }
+        });
+        using var api = new RiotPrefillApi(NullProgress.Instance, new PrefillProtocol(20, "1", "1"),
+            () => new HttpClient(handler, false), directory, directory, "127.0.0.1");
+        try
+        {
+            await api.InitializeAsync();
+            api.SetSelectedApps(new[] { Product });
+
+            PrefillResult result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(Bound);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.False);
+                Assert.That(handler.ManifestNames, Is.Empty);
+            });
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     /// <summary>
     /// Serves the recorded responses.  One older release (18.1.0) is given the newest creation time, so a
     /// choice by creation time would fetch its manifest instead of the highest version's.
     /// </summary>
-    private sealed class RecordedRiot : HttpMessageHandler
+    internal sealed class RecordedRiot : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> SieveUrls = new();
         internal readonly ConcurrentQueue<string> ManifestNames = new();
         internal readonly ConcurrentQueue<string> ContentHosts = new();
         private readonly string _sieve;
 
-        internal RecordedRiot()
+        internal RecordedRiot(Action<JsonArray>? editReleases = null)
         {
             var sieve = JsonNode.Parse(File.ReadAllText(Path.Combine(Recordings, "sieve-live-NA1.json")))!;
-            var older = sieve["releases"]!.AsArray().Single(release => (string?)release!["release"]!["id"] == "A4250A4912E4118B")!;
+            var releases = sieve["releases"]!.AsArray();
+            var older = releases.Single(release => (string?)release!["release"]!["id"] == "A4250A4912E4118B")!;
             older["release"]!["created_at"] = "2026-11-09T00:00:00.000Z";
+            editReleases?.Invoke(releases);
             _sieve = sieve.ToJsonString();
         }
 

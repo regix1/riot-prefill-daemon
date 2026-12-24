@@ -165,7 +165,8 @@
                 ApiBodyTimeout,
                 cancellationToken);
 
-            var latest = releaseApiResponse.releases.OrderByDescending(e => e.Version).First();
+            // One release with an unreadable version must not cost the whole game
+            ReleaseInfo latest = releaseApiResponse.releases.Where(e => e.Version != null).OrderByDescending(e => e.Version).First();
             _ansiConsole.LogMarkupLine($"Found latest version {LightYellow(latest.Version)} for {Cyan(sieve.product)}");
             return latest.DownloadUrl;
         }

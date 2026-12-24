@@ -259,7 +259,7 @@ public sealed class PrefillRunTests
     // The release name the local test CDN reports for the product.
     private const string StatusRevision = "valorant.manifest";
 
-    private static async Task<RiotPrefillApi> CreateStatusApiAsync(string directory, HttpMessageHandler handler,
+    internal static async Task<RiotPrefillApi> CreateStatusApiAsync(string directory, HttpMessageHandler handler,
         params string[] selected)
     {
         var api = new RiotPrefillApi(NullProgress.Instance, new PrefillProtocol(20),
@@ -269,11 +269,12 @@ public sealed class PrefillRunTests
         return api;
     }
 
-    private sealed class FailingReleaseLookup(HttpMessageHandler inner) : DelegatingHandler(inner)
+    // Fails every request, or only those that name the given product.
+    internal sealed class FailingReleaseLookup(HttpMessageHandler inner, string product = "") : DelegatingHandler(inner)
     {
         internal bool Fail { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Fail ? throw new HttpRequestException("Release lookup failed.") : base.SendAsync(request, cancellationToken);
+            => Fail && request.RequestUri!.AbsoluteUri.Contains(product, StringComparison.Ordinal) ? throw new HttpRequestException("Release lookup failed.") : base.SendAsync(request, cancellationToken);
     }
 }

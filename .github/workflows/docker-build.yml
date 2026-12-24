@@ -18,6 +18,11 @@ env:
   # (Node20 is deprecated by GitHub Actions as of 2026-06-16).
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+# Branch and version tag builds both move `latest`, so they run one at a time. Pull requests push nothing.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.run_id || 'docker-build' }}
+  queue: max
+
 jobs:
   build:
     runs-on: ${{ matrix.runner }}

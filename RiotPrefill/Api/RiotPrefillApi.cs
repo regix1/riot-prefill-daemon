@@ -374,7 +374,7 @@ public sealed class RiotPrefillApi : IDisposable
 
             var patchline = ResolvePatchline(appId);
             var isUpToDate = HasPrefillMarker(appId);
-            long downloadSize = 0;
+            long? downloadSize = null;
 
             if (patchline != null)
             {
@@ -399,17 +399,31 @@ public sealed class RiotPrefillApi : IDisposable
                 // Only run the (network-touching) size pass for products that still need downloading.
                 if (!isUpToDate)
                 {
-                    downloadSize = await GetCachedDownloadSizeAsync(patchline, cancellationToken);
+                    try
+                    {
+                        downloadSize = await GetCachedDownloadSizeAsync(patchline, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _progress.OnLog(LogLevel.Warning, $"Failed to get size for {DisplayNameFor(patchline)}: {ex.Message}");
+                    }
                 }
             }
 
-            totalDownloadSize += downloadSize;
+            bool sizeFailed = downloadSize == null && !isUpToDate;
+            totalDownloadSize += downloadSize ?? 0;
             apps.Add(new AppStatus
             {
                 AppId = appId,
                 Name = patchline != null ? DisplayNameFor(patchline) : appId,
-                DownloadSize = downloadSize,
-                IsUpToDate = isUpToDate
+                DownloadSize = downloadSize ?? 0,
+                IsUpToDate = isUpToDate,
+                UnavailableReason = sizeFailed ? "Failed to calculate size" : null,
+                UnavailableReasonCode = sizeFailed ? "size-failed" : null
             });
         }
 
