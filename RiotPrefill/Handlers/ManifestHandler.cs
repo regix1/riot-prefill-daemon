@@ -196,6 +196,8 @@
                 response.EnsureSuccessStatusCode();
                 var bytes = await ReadWithinTimeoutAsync(token => response.Content.ReadAsByteArrayAsync(token),
                     ManifestBodyTimeout, cancellationToken);
+                // A manifest that cannot be read, or names nothing to download, is not kept: the next run asks for it again.
+                BuildDownloadQueue(new ReleaseManifest(bytes));
                 await CommitAsync(cachedFileName, bytes, cancellationToken, _replace);
                 return cachedFileName;
             }
@@ -275,7 +277,10 @@
 
             //TODO these need to be combined into multiple ranges in the same request for a single bundle
             var coalesced = RequestUtils.CoalesceRequests(requests);
-
+            if (coalesced.Count == 0)
+            {
+                throw new InvalidDataException("The manifest names nothing to download.");
+            }
 
             var totalSize = ByteSize.FromBytes(coalesced.Sum(e => e.TotalBytes));
             _ansiConsole.LogMarkupLine($"Total download size : {Magenta(totalSize.ToDecimalString())}, with {LightYellow(coalesced.Count)} requests");

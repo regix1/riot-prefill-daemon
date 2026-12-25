@@ -366,6 +366,7 @@ public sealed class ConcurrentPrefillTests
             };
             if (FailContent) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             var body = Bodies[productId];
+            if (request.Headers.Range?.Ranges.Single() is { From: long from, To: long to }) body.Bytes = (int)(to - from + 1);
             body.OnEntered = () => PeakBodies = Math.Max(PeakBodies, ActiveBodies);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
         }
@@ -420,10 +421,11 @@ public sealed class ConcurrentPrefillTests
         internal readonly TaskCompletionSource Canceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Action? OnEntered;
+        internal int Bytes = 8;
         private bool _read;
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (!_read) { _read = true; buffer.Span[..8].Clear(); return 8; }
+            if (!_read) { _read = true; buffer.Span[..Bytes].Clear(); return Bytes; }
             Entered.TrySetResult();
             OnEntered?.Invoke();
             try { await Release.Task.WaitAsync(cancellationToken); return 0; }

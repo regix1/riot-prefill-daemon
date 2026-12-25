@@ -252,6 +252,7 @@
                     // Don't save the data anywhere, so we don't have to waste time writing it to disk.
                     var buffer = new byte[4096];
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    long received = 0;
                     while (true)
                     {
                         deadline.CancelAfter(StalledReadTimeout);
@@ -262,6 +263,7 @@
                             throw new TimeoutException("Riot content response stopped sending bytes.");
                         }
                         if (read == 0) break;
+                        received += read;
                         var transferred = Interlocked.Add(ref _bytesTransferred, read);
                         progressTask.Increment(read);
                         _progress.OnDownloadProgress(new RiotPrefill.Api.DownloadProgressInfo
@@ -275,6 +277,14 @@
                             Elapsed = _progressTimer.Elapsed,
                             State = "downloading"
                         });
+                    }
+
+                    // A whole bundle is good once it reaches the last byte a file needs: what follows is chunks no file names
+                    // and the bundle's own table.  An answer longer than asked for misses nothing.
+                    long needed = _settings.DownloadWholeBundle ? request.ByteRanges[^1].Upper + 1 : request.TotalBytes2;
+                    if (received < needed)
+                    {
+                        throw new IOException("The bundle response ended before its expected length.");
                     }
 
                     _anyRequestSucceeded = true;

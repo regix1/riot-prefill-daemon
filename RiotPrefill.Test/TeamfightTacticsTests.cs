@@ -11,6 +11,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using LancachePrefill.Common;
 using RiotPrefill.Api;
+using RiotPrefill.Models;
 using RiotPrefill.ReleaseManifestFile;
 
 namespace RiotPrefill.Test;
@@ -173,6 +174,11 @@ public sealed class TeamfightTacticsTests
         internal readonly ConcurrentQueue<string> ManifestNames = new();
         internal readonly ConcurrentQueue<string> ContentHosts = new();
         private readonly string _sieve;
+        // The length of each recorded bundle: its chunks, 16 bytes per chunk and 20 more bytes.
+        private readonly Dictionary<string, int> _bundleBytes = new ReleaseManifest(Path.Combine(Recordings, NewestManifest)).Bundles
+            .Select(source => new Bundle(source))
+            .ToDictionary(bundle => bundle.Id.Value, bundle => bundle.Chunks.Sum(chunk => (int)chunk.CompressedSize) + 16 * bundle.Chunks.Count + 20);
+        private readonly byte[] _content;
 
         internal RecordedRiot(Action<JsonArray>? editReleases = null)
         {
@@ -182,6 +188,7 @@ public sealed class TeamfightTacticsTests
             older["release"]!["created_at"] = "2026-11-09T00:00:00.000Z";
             editReleases?.Invoke(releases);
             _sieve = sieve.ToJsonString();
+            _content = new byte[_bundleBytes.Values.Max()];
         }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -204,7 +211,7 @@ public sealed class TeamfightTacticsTests
                     : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
             ContentHosts.Enqueue(request.Headers.Host ?? uri.Host);
-            return Respond(new ByteArrayContent(Array.Empty<byte>()));
+            return Respond(new ByteArrayContent(_content, 0, _bundleBytes[Path.GetFileNameWithoutExtension(uri.AbsolutePath)]));
         }
 
         private static Task<HttpResponseMessage> Respond(HttpContent content)
