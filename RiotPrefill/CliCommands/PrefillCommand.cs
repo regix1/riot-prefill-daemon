@@ -28,18 +28,10 @@ namespace RiotPrefill.CliCommands
         {
             _ansiConsole.LogMarkupLine($"Starting {Cyan(currentPatchline.Name)}");
 
-            // Downloading manifest
+            // Downloading and parsing manifests, building out queue
             using var manifestHandler = new ManifestHandler(_ansiConsole);
-            var manifestUrl = await manifestHandler.FindPatchlineReleaseAsync(currentPatchline);
-            var manifestPathOnDisk = await manifestHandler.DownloadManifestAsync(manifestUrl);
-
-            // Parsing manifest
-            var parseTimer = Stopwatch.StartNew();
-            ReleaseManifest manifest = new ReleaseManifest(manifestPathOnDisk);
-            _ansiConsole.LogMarkupLine("Finished parsing manifest", parseTimer);
-
-            // Building out queue
-            var downloadQueue = manifestHandler.BuildDownloadQueue(manifest);
+            IReadOnlyList<ReleasePart> parts = await manifestHandler.FindPatchlineReleaseAsync(currentPatchline);
+            (_, List<Request> downloadQueue) = await manifestHandler.ReadPartsAsync(parts, ["en"]);
 
             if (AppConfig.CompareAgainstRealRequests)
             {

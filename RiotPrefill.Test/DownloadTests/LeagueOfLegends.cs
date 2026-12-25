@@ -1,4 +1,5 @@
 ﻿using RiotPrefill.Handlers;
+using System.Collections.Generic;
 using System.Diagnostics;
 using LeagueToolkit.IO.ReleaseManifestFile;
 using RiotPrefill.Models;
@@ -20,16 +21,10 @@ namespace RiotPrefill.Test.DownloadTests
         {
             AppConfig.CompareAgainstRealRequests = true;
 
-            // Downloading manifest
+            // Downloading and parsing manifests, building out queue
             var manifestHandler = new ManifestHandler(AnsiConsole.Console);
-            var manifestUrl = await manifestHandler.FindPatchlineReleaseAsync(Patchline.LeagueOfLegends);
-            var manifestFilePath = await manifestHandler.DownloadManifestAsync(manifestUrl);
-
-            // Parsing manifest
-            ReleaseManifest manifest = new ReleaseManifest(manifestFilePath);
-
-            // Building out queue
-            var downloadQueue = manifestHandler.BuildDownloadQueue(manifest);
+            IReadOnlyList<ReleasePart> parts = await manifestHandler.FindPatchlineReleaseAsync(Patchline.LeagueOfLegends);
+            (_, List<Request> downloadQueue) = await manifestHandler.ReadPartsAsync(parts, ["en"]);
 
             var comparisonUtil = new ComparisonUtil();
             _results = await comparisonUtil.CompareAgainstRealRequestsAsync(downloadQueue);

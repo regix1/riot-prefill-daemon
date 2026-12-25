@@ -100,6 +100,7 @@ public sealed class CacheStatusTests
 
         var result = await api.CheckCacheStatusAsync(
             [Input("league_of_legends", "one"), Input("unknown", "two")],
+            ["en"],
             expiresAtUtc: clock.GetUtcNow().AddSeconds(2),
             cacheStatusVersion: 2);
 
@@ -128,9 +129,11 @@ public sealed class CacheStatusTests
         {
             Assert.ThrowsAsync<ArgumentException>(() => api.CheckCacheStatusAsync(
                 [Input("league_of_legends", "one")],
+                ["en"],
                 cacheStatusVersion: 2));
             Assert.ThrowsAsync<ArgumentException>(() => api.CheckCacheStatusAsync(
                 [Input("valorant", "one"), Input("VALORANT", "two")],
+                ["en"],
                 expiresAtUtc: clock.GetUtcNow().AddMinutes(1),
                 cacheStatusVersion: 2));
         });
@@ -147,7 +150,8 @@ public sealed class CacheStatusTests
         await api.InitializeAsync();
 
         var result = await api.CheckCacheStatusAsync(
-            [Input("league_of_legends", "current"), Input("unknown", "stored")]);
+            [Input("league_of_legends", "current|en"), Input("unknown", "stored")],
+            ["en"]);
 
         Assert.Multiple(() =>
         {
@@ -171,7 +175,8 @@ public sealed class CacheStatusTests
         await api.InitializeAsync();
 
         var result = await api.CheckCacheStatusAsync(
-            [Input("league_of_legends", "current")],
+            [Input("league_of_legends", "current|en")],
+            ["en"],
             expiresAtUtc: clock.GetUtcNow().AddMinutes(1),
             cacheStatusVersion: 2);
 
@@ -200,10 +205,11 @@ public sealed class CacheStatusTests
 
         var check = api.CheckCacheStatusAsync(
             [
-                Input("league_of_legends", "current"),
+                Input("league_of_legends", "current|en"),
                 Input("valorant", "stored"),
                 Input("bacon", "stored")
             ],
+            ["en"],
             expiresAtUtc: clock.GetUtcNow().AddSeconds(10),
             cacheStatusVersion: 2);
 
@@ -239,7 +245,8 @@ public sealed class CacheStatusTests
         await api.InitializeAsync();
 
         var check = api.CheckCacheStatusAsync(
-            [Input("league_of_legends", "current"), Input("valorant", "stored")],
+            [Input("league_of_legends", "current|en"), Input("valorant", "stored")],
+            ["en"],
             expiresAtUtc: clock.GetUtcNow().AddSeconds(10));
 
         await heldBody.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -274,6 +281,7 @@ public sealed class CacheStatusTests
 
         var check = api.CheckCacheStatusAsync(
             [Input("valorant", "stored")],
+            ["en"],
             caller.Token,
             clock.GetUtcNow().AddSeconds(10),
             2);
@@ -298,7 +306,8 @@ public sealed class CacheStatusTests
         await api.InitializeAsync();
 
         var result = await api.CheckCacheStatusAsync(
-            [Input("league_of_legends", "stored"), Input("valorant", "current")],
+            [Input("league_of_legends", "stored"), Input("valorant", "current|en")],
+            ["en"],
             expiresAtUtc: clock.GetUtcNow().AddMinutes(1),
             cacheStatusVersion: 2);
 
@@ -328,6 +337,7 @@ public sealed class CacheStatusTests
                 Input("league_of_legends", null),
                 Input("valorant", "stored")
             ],
+            ["en"],
             expiresAtUtc: clock.GetUtcNow().AddMinutes(1),
             cacheStatusVersion: 2);
 

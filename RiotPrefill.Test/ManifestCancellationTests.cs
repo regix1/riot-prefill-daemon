@@ -53,8 +53,10 @@ public sealed class ManifestCancellationTests
         await content.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(2));
     }
 
-    private sealed class BlockingSendHandler : HttpMessageHandler
+    internal sealed class BlockingSendHandler : HttpMessageHandler
     {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
         public TaskCompletionSource Started { get; } = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CancellationObserved { get; } = new(
@@ -64,6 +66,7 @@ public sealed class ManifestCancellationTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _requests);
             Started.TrySetResult();
             try
             {

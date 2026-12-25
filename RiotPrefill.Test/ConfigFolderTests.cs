@@ -30,10 +30,10 @@ public sealed class ConfigFolderTests
             new RunOptions { AppIds = new[] { "valorant" }, MaxConcurrency = 2 }, NullProgress.Instance);
         try
         {
-            await api.PrefillAsync(run, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            await api.PrefillAsync(run, null, ["en"], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
             Assert.That(await File.ReadAllTextAsync(Path.Combine(config, "prefilledVersion-valorant.txt")),
-                Is.EqualTo("valorant.manifest"));
+                Is.EqualTo("valorant.manifest|en"));
             Assert.That(File.Exists(Path.Combine(cache, "prefilledVersion-valorant.txt")), Is.False);
         }
         finally

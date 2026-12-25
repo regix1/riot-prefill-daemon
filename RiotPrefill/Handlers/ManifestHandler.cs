@@ -80,19 +80,58 @@
             return !_settings.NoLocalCache && File.Exists(manifestFileName);
         }
 
-        public async Task<string> FindPatchlineReleaseAsync(
+        /// <summary>
+        /// Every part of a game's current release.  League of Legends has two: the launcher at its patch_url, then the
+        /// game itself through the sieve service.  An artifact of type "patch_url" repeats the launcher's address.
+        /// </summary>
+        public async Task<IReadOnlyList<ReleasePart>> FindPatchlineReleaseAsync(
             Patchline product,
             CancellationToken cancellationToken = default)
         {
-            // The configuration read releases its request permit before the sieve read takes one, since the
-            // size and cache-status passes run with a single permit per operation.
-            var configuration = await FindWinConfigurationAsync(product, cancellationToken);
+            // Each read releases its request permit before the next one takes one, since the size and
+            // cache-status passes run with a single permit per operation.
+            Configuration1 configuration = await FindWinConfigurationAsync(product, cancellationToken);
+            var parts = new List<ReleasePart>();
             if (!string.IsNullOrEmpty(configuration.patch_url))
             {
-                return configuration.patch_url;
+                parts.Add(new ReleasePart(configuration.patch_url, []));
             }
-            var sieve = configuration.patch_artifacts.First(e => e.type == "patchsieve").patchsieve;
-            return await FindSieveReleaseUrlAsync(sieve, cancellationToken);
+            foreach (PatchArtifact artifact in (configuration.patch_artifacts ?? []).Where(e => e.type == "patchsieve"))
+            {
+                string manifestUrl = await FindSieveReleaseUrlAsync(artifact.patchsieve, cancellationToken);
+                parts.Add(new ReleasePart(manifestUrl, artifact.tags ?? []));
+            }
+            if (parts.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"The Win configuration for patchline '{product.Value}' names no release; cannot resolve a manifest URL.");
+            }
+            return parts;
+        }
+
+        /// <summary>
+        /// Downloads and reads the manifest of every part, and queues what the parts need together.  A bundle or a range
+        /// that two parts name is in the result once.
+        /// </summary>
+        public async Task<(IReadOnlyList<Bundle> Bundles, List<Request> DownloadQueue)> ReadPartsAsync(
+            IReadOnlyList<ReleasePart> parts,
+            IReadOnlyList<string> languages,
+            CancellationToken cancellationToken = default)
+        {
+            var bundles = new List<Bundle>();
+            var downloadQueue = new List<Request>();
+            foreach (ReleasePart part in parts)
+            {
+                string manifestPathOnDisk = await DownloadManifestAsync(part.ManifestUrl, cancellationToken);
+
+                Stopwatch parseTimer = Stopwatch.StartNew();
+                var manifest = new ReleaseManifest(manifestPathOnDisk);
+                _ansiConsole.LogMarkupLine("Finished parsing manifest", parseTimer);
+
+                bundles.AddRange(manifest.Bundles.Select(source => new Bundle(source)));
+                downloadQueue.AddRange(BuildDownloadQueue(manifest, languages, part.Tags));
+            }
+            return (bundles.DistinctBy(bundle => bundle.Id).ToList(), RequestUtils.CoalesceRequests(downloadQueue));
         }
 
         private async Task<Configuration1> FindWinConfigurationAsync(
@@ -165,8 +204,10 @@
                 ApiBodyTimeout,
                 cancellationToken);
 
-            // One release with an unreadable version must not cost the whole game
-            ReleaseInfo latest = releaseApiResponse.releases.Where(e => e.Version != null).OrderByDescending(e => e.Version).First();
+            // One release with an unreadable version or without a download address must not cost the whole game
+            ReleaseInfo latest = releaseApiResponse.releases.Where(e => e.Version != null && e.HasDownload)
+                                                            .OrderByDescending(e => e.Version)
+                                                            .First();
             _ansiConsole.LogMarkupLine($"Found latest version {LightYellow(latest.Version)} for {Cyan(sieve.product)}");
             return latest.DownloadUrl;
         }
@@ -197,7 +238,8 @@
                 var bytes = await ReadWithinTimeoutAsync(token => response.Content.ReadAsByteArrayAsync(token),
                     ManifestBodyTimeout, cancellationToken);
                 // A manifest that cannot be read, or names nothing to download, is not kept: the next run asks for it again.
-                BuildDownloadQueue(new ReleaseManifest(bytes));
+                // The kept manifest serves every choice of languages, so all of them count here.
+                BuildDownloadQueue(new ReleaseManifest(bytes), ["all"], []);
                 await CommitAsync(cachedFileName, bytes, cancellationToken, _replace);
                 return cachedFileName;
             }
@@ -226,8 +268,29 @@
 
         public void Dispose() => _httpClient.Dispose();
 
+        /// <summary>
+        /// The bits of <c>LanguageFlags</c> whose files are taken.  Every manifest numbers its languages itself, and the
+        /// entry with ID n is bit n-1.  The same list names files that are no language, such as "videos_pc": only the
+        /// tags of Riot's configuration take those, so "all" means every name of the form "en_US".
+        /// </summary>
+        private static ulong TakenLanguageBits(ReleaseManifest manifest, IReadOnlyList<string> languages, IReadOnlyList<string> tags)
+        {
+            ulong bits = 0;
+            foreach (ReleaseManifestLanguage entry in manifest.Languages ?? [])
+            {
+                bool isLanguage = entry.Name is [>= 'a' and <= 'z', >= 'a' and <= 'z', '_', >= 'A' and <= 'Z', >= 'A' and <= 'Z'];
+                bool taken = tags.Contains(entry.Name)
+                    || languages.Any(language => language == "all" ? isLanguage : CachedVersion.Includes(language, entry.Name));
+                if (taken)
+                {
+                    bits |= 1UL << (entry.ID - 1);
+                }
+            }
+            return bits;
+        }
+
         //TODO improve performance
-        public List<Request> BuildDownloadQueue(ReleaseManifest manifest)
+        public List<Request> BuildDownloadQueue(ReleaseManifest manifest, IReadOnlyList<string> languages, IReadOnlyList<string> tags)
         {
             var timer = Stopwatch.StartNew();
 
@@ -250,11 +313,12 @@
                 }
             }
 
-            //TODO explain this
-            ulong bitMask = 1 | (2 << 9);
-            var filteredFiles = manifest.Files.Where(e => e.LanguageFlags == 0 || ((e.LanguageFlags & bitMask) != 0)).ToList();
+            // A file without a flag belongs to every language
+            ulong takenBits = TakenLanguageBits(manifest, languages, tags);
+            List<LeagueToolkit.IO.ReleaseManifestFile.ReleaseManifestFile> filteredFiles = manifest.Files
+                .Where(e => e.LanguageFlags == 0 || (e.LanguageFlags & takenBits) != 0)
+                .ToList();
 
-            //TODO figure out language flags
             var fileChunkIds = filteredFiles.SelectMany(e => e.ChunkIDs)
                                           .Select(e => BitConverter.GetBytes(e).ToHexString())
                                           .ToList();

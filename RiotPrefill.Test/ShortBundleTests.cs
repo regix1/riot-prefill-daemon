@@ -31,6 +31,7 @@ public sealed class ShortBundleTests
 
     [TestCase(null, 0, "failed")]
     [TestCase(null, ChunkBytes - 1, "failed")]
+    [TestCase(null, BundleBytes - 1, "failed")]
     [TestCase(null, BundleBytes, "completed")]
     [TestCase(64L, 0, "failed")]
     [TestCase(64L, BundleBytes - 1, "failed")]
@@ -47,7 +48,7 @@ public sealed class ShortBundleTests
             new RunOptions { AppIds = new[] { Product }, MaxConcurrency = 2 }, NullProgress.Instance);
         try
         {
-            await api.PrefillAsync(run, pieceBytes, CancellationToken.None).WaitAsync(TeamfightTacticsTests.Bound);
+            await api.PrefillAsync(run, pieceBytes, ["en"], CancellationToken.None).WaitAsync(TeamfightTacticsTests.Bound);
             await run.CompleteAsync();
 
             Assert.That(run.Progress.GetPage().Items[0].Result, Is.EqualTo(result));

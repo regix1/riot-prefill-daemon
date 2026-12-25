@@ -54,12 +54,12 @@ public sealed class EmptyManifestTests
         {
             using RiotPrefillApi api = await PrefillRunTests.CreateStatusApiAsync(directory, handler, Product);
 
-            AppStatus empty = (await api.GetSelectedAppsStatusAsync([])).Apps.Single();
-            AppStatus sized = (await api.GetSelectedAppsStatusAsync([])).Apps.Single();
+            AppStatus empty = (await api.GetSelectedAppsStatusAsync([], ["en"])).Apps.Single();
+            AppStatus sized = (await api.GetSelectedAppsStatusAsync([], ["en"])).Apps.Single();
 
             Assert.That(empty.UnavailableReasonCode, Is.EqualTo("size-failed"));
             Assert.That(sized.UnavailableReasonCode, Is.Null);
-            Assert.That(sized.DownloadSize, Is.EqualTo(8));
+            Assert.That(sized.DownloadSize, Is.EqualTo(44));
         }
         finally
         {
@@ -71,7 +71,7 @@ public sealed class EmptyManifestTests
     {
         var run = new PrefillRun(Guid.NewGuid().ToString(), new PrefillProtocol(20),
             new RunOptions { AppIds = new[] { Product }, MaxConcurrency = 2 }, NullProgress.Instance);
-        await api.PrefillAsync(run, null, CancellationToken.None).WaitAsync(TeamfightTacticsTests.Bound);
+        await api.PrefillAsync(run, null, ["en"], CancellationToken.None).WaitAsync(TeamfightTacticsTests.Bound);
         await run.CompleteAsync();
         return run.Progress.GetPage().Items[0].Result;
     }

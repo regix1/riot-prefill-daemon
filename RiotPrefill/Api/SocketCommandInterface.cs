@@ -17,6 +17,10 @@ namespace RiotPrefill.Api;
 public sealed class SocketCommandInterface : IDisposable
 {
     private static readonly string[] StatusFeatures = [.. PrefillProtocol.Features, "cacheStatusV2", "addressProbe"];
+    // The manager stores a version text of at most 512 characters: two manifest names and 60 codes like "de_DE" fit.
+    internal const int MaxLanguages = 60;
+    // "\z", because "$" would also accept a line break after the code.
+    private static readonly Regex LanguageEntry = new(@"^(all|[a-z]{2}(_[A-Z]{2})?)\z", RegexOptions.CultureInvariant);
     private readonly SocketServer _socketServer;
     private readonly SocketProgress _progress;
     private readonly CancellationTokenSource _cts = new();
@@ -229,7 +233,7 @@ public sealed class SocketCommandInterface : IDisposable
             };
         }
 
-        var appIds = JsonSerializer.Deserialize(appIdsJson, DaemonSerializationContext.Default.ListString);
+        List<string>? appIds = ReadStringList(appIdsJson);
         if (appIds == null)
         {
             return new CommandResponse
@@ -256,7 +260,8 @@ public sealed class SocketCommandInterface : IDisposable
 
     private async Task<CommandResponse> HandleGetSelectedAppsStatusAsync(CommandRequest request, CancellationToken cancellationToken)
     {
-        var status = await _api.GetSelectedAppsStatusAsync(ParseCachedApps(request.Parameters), cancellationToken);
+        if (ReadLanguages(request.Parameters) is not { } languages) return Reject(request, "invalid-languages");
+        SelectedAppsStatus status = await _api.GetSelectedAppsStatusAsync(ParseCachedApps(request.Parameters), languages, cancellationToken);
 
         return new CommandResponse
         {
@@ -273,6 +278,21 @@ public sealed class SocketCommandInterface : IDisposable
             ? JsonSerializer.Deserialize(cachedJson, DaemonSerializationContext.Default.ListCachedAppInput)
                 ?? throw new ArgumentException("cachedApps must be a JSON array.")
             : null;
+
+    private static List<string>? ReadStringList(string json)
+        => JsonSerializer.Deserialize(json, DaemonSerializationContext.Default.ListString);
+
+    // An older manager sends no languages and gets English.  Null means the list is refused.
+    private static List<string>? ReadLanguages(Dictionary<string, string>? parameters)
+    {
+        if (parameters == null || !parameters.TryGetValue("languages", out string? json)) return ["en"];
+        List<string>? languages;
+        try { languages = ReadStringList(json); }
+        catch (JsonException) { return null; }
+        // The array can hold null entries, which the list's type does not show.
+        return languages is { Count: > 0 and <= MaxLanguages }
+            && languages.TrueForAll(language => language is not null && LanguageEntry.IsMatch(language)) ? languages : null;
+    }
 
     private async Task<CommandResponse> HandlePrefillAsync(
         CommandRequest request,
@@ -294,7 +314,7 @@ public sealed class SocketCommandInterface : IDisposable
         IReadOnlyList<string>? ids = null;
         if (parameters.TryGetValue("appIds", out var encoded))
         {
-            var supplied = JsonSerializer.Deserialize(encoded, DaemonSerializationContext.Default.ListString)
+            List<string> supplied = ReadStringList(encoded)
                 ?? throw new ArgumentException("appIds must be a JSON array.");
             ids = supplied.Select(RiotPrefillApi.Canonicalize).ToArray();
         }
@@ -315,6 +335,7 @@ public sealed class SocketCommandInterface : IDisposable
                 return Reject(request, "invalid-piece-size");
             pieceBytes = piece;
         }
+        if (ReadLanguages(parameters) is not { } languages) return Reject(request, "invalid-languages");
         var run = new PrefillRun(request.Id, _protocol, new RunOptions
         {
             AppIds = ids,
@@ -333,7 +354,7 @@ public sealed class SocketCommandInterface : IDisposable
                     // address, which works in every network setup without the manager knowing which.
                     await LancacheIpResolver.SendRunProbeAsync(new ApiConsoleAdapter(run), AppConfig.RiotTriggerDomain,
                         request.Id, token);
-                    var result = await _api.PrefillAsync(run, pieceBytes, token);
+                    PrefillResult result = await _api.PrefillAsync(run, pieceBytes, languages, token);
                     if (!result.Success) run.Progress.TryChooseTerminal("failed", "prefill-failed");
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -437,6 +458,8 @@ public sealed class SocketCommandInterface : IDisposable
             expiresAtUtc = parsedExpiry;
         }
 
+        if (ReadLanguages(request.Parameters) is not { } languages) return Reject(request, "invalid-languages");
+
         List<CachedAppInput> cachedApps;
         var cachedAppsJson = request.Parameters?.GetValueOrDefault("cachedApps");
         if (!string.IsNullOrEmpty(cachedAppsJson))
@@ -469,6 +492,7 @@ public sealed class SocketCommandInterface : IDisposable
 
         var status = await _api.CheckCacheStatusAsync(
             cachedApps,
+            languages,
             cancellationToken,
             expiresAtUtc,
             cacheStatusVersion);

@@ -27,7 +27,7 @@ public sealed class TeamfightTacticsTests
     internal const string Product = "teamfighttactics";
     internal const string NewestManifest = "C00FB038C03890EE.manifest";
     internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
-    private static readonly string Recordings =
+    internal static readonly string Recordings =
         Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData", "TeamfightTactics");
 
     [Test]
@@ -59,7 +59,7 @@ public sealed class TeamfightTacticsTests
             Assert.That(owned.Select(game => (game.AppId, game.Name)), Does.Contain((Product, "Teamfight Tactics")));
 
             api.SetSelectedApps(new[] { Product });
-            var selected = await api.GetSelectedAppsStatusAsync(null).WaitAsync(Bound);
+            SelectedAppsStatus selected = await api.GetSelectedAppsStatusAsync(null, ["en"]).WaitAsync(Bound);
             var row = selected.Apps.Single();
             Assert.Multiple(() =>
             {
@@ -69,10 +69,10 @@ public sealed class TeamfightTacticsTests
             });
 
             var status = await api.CheckCacheStatusAsync(
-                new List<CachedAppInput> { new() { AppId = Product, Revision = "older.manifest" } }).WaitAsync(Bound);
+                new List<CachedAppInput> { new() { AppId = Product, Revision = "older.manifest|en" } }, ["en"]).WaitAsync(Bound);
             Assert.That(status.Apps.Single().IsUpToDate, Is.False);
 
-            var result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(Bound);
+            PrefillResult result = await api.PrefillAsync(null, null, ["en"], CancellationToken.None).WaitAsync(Bound);
 
             Assert.Multiple(() =>
             {
@@ -85,7 +85,7 @@ public sealed class TeamfightTacticsTests
                 Assert.That(handler.ManifestNames.Distinct(), Is.EqualTo(new[] { NewestManifest }));
                 Assert.That(handler.ContentHosts, Is.Not.Empty);
                 Assert.That(handler.ContentHosts.Distinct(), Is.EqualTo(new[] { "teamfighttactics.dyn.riotcdn.net" }));
-                Assert.That(File.ReadAllText(Path.Combine(directory, $"prefilledVersion-{Product}.txt")), Is.EqualTo(NewestManifest));
+                Assert.That(File.ReadAllText(Path.Combine(directory, $"prefilledVersion-{Product}.txt")), Is.EqualTo(NewestManifest + "|en"));
             });
         }
         finally
@@ -111,14 +111,14 @@ public sealed class TeamfightTacticsTests
             await api.InitializeAsync();
             api.SetSelectedApps(new[] { Product });
 
-            SelectedAppsStatus selected = await api.GetSelectedAppsStatusAsync(null).WaitAsync(Bound);
+            SelectedAppsStatus selected = await api.GetSelectedAppsStatusAsync(null, ["en"]).WaitAsync(Bound);
             Assert.That(selected.Apps.Single().DownloadSize, Is.GreaterThan(0));
 
             CacheStatusResult status = await api.CheckCacheStatusAsync(
-                new List<CachedAppInput> { new() { AppId = Product, Revision = NewestManifest } }).WaitAsync(Bound);
+                new List<CachedAppInput> { new() { AppId = Product, Revision = NewestManifest + "|en" } }, ["en"]).WaitAsync(Bound);
             Assert.That(status.Apps.Single().IsUpToDate, Is.True);
 
-            PrefillResult result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(Bound);
+            PrefillResult result = await api.PrefillAsync(null, null, ["en"], CancellationToken.None).WaitAsync(Bound);
             Assert.Multiple(() =>
             {
                 Assert.That(result.Success, Is.True, result.ErrorMessage);
@@ -150,7 +150,7 @@ public sealed class TeamfightTacticsTests
             await api.InitializeAsync();
             api.SetSelectedApps(new[] { Product });
 
-            PrefillResult result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(Bound);
+            PrefillResult result = await api.PrefillAsync(null, null, ["en"], CancellationToken.None).WaitAsync(Bound);
 
             Assert.Multiple(() =>
             {
@@ -174,10 +174,9 @@ public sealed class TeamfightTacticsTests
         internal readonly ConcurrentQueue<string> ManifestNames = new();
         internal readonly ConcurrentQueue<string> ContentHosts = new();
         private readonly string _sieve;
-        // The length of each recorded bundle: its chunks, 16 bytes per chunk and 20 more bytes.
         private readonly Dictionary<string, int> _bundleBytes = new ReleaseManifest(Path.Combine(Recordings, NewestManifest)).Bundles
             .Select(source => new Bundle(source))
-            .ToDictionary(bundle => bundle.Id.Value, bundle => bundle.Chunks.Sum(chunk => (int)chunk.CompressedSize) + 16 * bundle.Chunks.Count + 20);
+            .ToDictionary(bundle => bundle.Id.Value, bundle => (int)bundle.LengthInBytes);
         private readonly byte[] _content;
 
         internal RecordedRiot(Action<JsonArray>? editReleases = null)

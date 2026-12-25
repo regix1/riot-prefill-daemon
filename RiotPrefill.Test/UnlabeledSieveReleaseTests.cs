@@ -36,16 +36,16 @@ public sealed class UnlabeledSieveReleaseTests
             await api.InitializeAsync();
             api.SetSelectedApps(new[] { TeamfightTacticsTests.Product });
 
-            PrefillResult result = await api.PrefillAsync(null, null, CancellationToken.None).WaitAsync(TeamfightTacticsTests.Bound);
+            PrefillResult result = await api.PrefillAsync(null, null, ["en"], CancellationToken.None).WaitAsync(TeamfightTacticsTests.Bound);
             Assert.That(result.Success, Is.True, result.ErrorMessage);
             Assert.That(handler.ManifestNames.Distinct(), Is.EqualTo(new[] { TeamfightTacticsTests.NewestManifest }));
 
             CacheStatusResult versions = await api.CheckCacheStatusAsync(
-                new List<CachedAppInput> { new() { AppId = TeamfightTacticsTests.Product, Revision = TeamfightTacticsTests.NewestManifest } })
+                new List<CachedAppInput> { new() { AppId = TeamfightTacticsTests.Product, Revision = TeamfightTacticsTests.NewestManifest + "|en" } }, ["en"])
                 .WaitAsync(TeamfightTacticsTests.Bound);
             Assert.That(versions.Apps.Single().IsUpToDate, Is.True);
 
-            SelectedAppsStatus sizes = await api.GetSelectedAppsStatusAsync([]).WaitAsync(TeamfightTacticsTests.Bound);
+            SelectedAppsStatus sizes = await api.GetSelectedAppsStatusAsync([], ["en"]).WaitAsync(TeamfightTacticsTests.Bound);
             Assert.That(sizes.Apps.Single().DownloadSize, Is.GreaterThan(0));
         }
         finally

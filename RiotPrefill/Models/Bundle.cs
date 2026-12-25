@@ -11,7 +11,6 @@ namespace RiotPrefill.Models
         public BundleId Id { get; }
 
         public List<BundleChunk> Chunks { get; } = new List<BundleChunk>();
-        public Dictionary<string, BundleChunk> ChunkLookup = new Dictionary<string, BundleChunk>();
 
         public Bundle(ReleaseManifestBundle source)
         {
@@ -35,9 +34,12 @@ namespace RiotPrefill.Models
                     Chunks[i].OffsetFromStart = Chunks[i - 1].OffsetFromStart + Chunks[i - 1].CompressedSize;
                 }
             }
-
-            ChunkLookup = Chunks.ToDictionary(e => e.Id, e => e);
         }
+
+        /// <summary>
+        /// A bundle file is its chunks back to back, then 16 bytes per chunk and 20 more bytes.
+        /// </summary>
+        public long LengthInBytes => Chunks.Sum(chunk => (long)chunk.CompressedSize) + 16L * Chunks.Count + 20;
 
         public override string ToString()
         {

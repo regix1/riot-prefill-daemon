@@ -10,6 +10,7 @@
     {
         // Utility properties to make working with this response easier
         public string DownloadUrl => _DownloadInfo.url;
+        public bool HasDownload => !string.IsNullOrEmpty(_DownloadInfo?.url);
         public Version Version => _Release?.Version;
 
 

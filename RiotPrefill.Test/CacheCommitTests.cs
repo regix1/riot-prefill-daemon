@@ -33,7 +33,7 @@ public sealed class CacheCommitTests
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "valorant" }, MaxConcurrency = 2 }, NullProgress.Instance);
-        var operation = api.PrefillAsync(run, null, CancellationToken.None);
+        Task<PrefillResult> operation = api.PrefillAsync(run, null, ["en"], CancellationToken.None);
         try
         {
             await handler.Bodies["valorant"].Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -46,7 +46,7 @@ public sealed class CacheCommitTests
             Assert.That(run.Progress.Snapshot.State, Is.EqualTo("canceled"));
             Assert.That(run.Progress.Snapshot.CompletedApps, Is.Zero);
             Assert.That(run.Progress.GetPage().Items[0].Result, Is.EqualTo("canceled"));
-            Assert.That(run.Progress.Snapshot.BytesTransferred, Is.EqualTo(8));
+            Assert.That(run.Progress.Snapshot.BytesTransferred, Is.EqualTo(44));
             Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
         }
         finally
@@ -69,7 +69,7 @@ public sealed class CacheCommitTests
         await api.InitializeAsync();
         var run = new PrefillRun(Guid.NewGuid().ToString(), protocol,
             new RunOptions { AppIds = new[] { "league_of_legends", "valorant" }, MaxConcurrency = 2 }, NullProgress.Instance);
-        var operation = api.PrefillAsync(run, null, CancellationToken.None);
+        Task<PrefillResult> operation = api.PrefillAsync(run, null, ["en"], CancellationToken.None);
         try
         {
             await handler.Bodies["league_of_legends"].Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -78,7 +78,7 @@ public sealed class CacheCommitTests
             var committed = run.Progress.GetPage().Items[0];
             Assert.That(committed.Result, Is.EqualTo("completed"));
             Assert.That(await File.ReadAllTextAsync(Path.Combine(directory, "prefilledVersion-league_of_legends.txt")),
-                Is.EqualTo("league_of_legends.manifest"));
+                Is.EqualTo("league_of_legends.manifest|en"));
             Assert.That(run.Progress.TryChooseTerminal("canceled"), Is.True);
             handler.ReleaseAll();
             await operation.WaitAsync(TimeSpan.FromSeconds(5));
@@ -88,7 +88,7 @@ public sealed class CacheCommitTests
             Assert.That(page.Items[1].Result, Is.EqualTo("canceled"));
             Assert.That(page.Operation.CompletedApps, Is.EqualTo(1));
             Assert.That(page.Operation.CanceledApps, Is.EqualTo(1));
-            Assert.That(page.Operation.BytesTransferred, Is.EqualTo(16));
+            Assert.That(page.Operation.BytesTransferred, Is.EqualTo(88));
             Assert.That(File.Exists(Path.Combine(directory, "prefilledVersion-valorant.txt")), Is.False);
             Assert.That(Directory.GetFiles(directory, "*.tmp"), Is.Empty);
         }
@@ -121,7 +121,7 @@ public sealed class CacheCommitTests
         Assert.That(page.GetProperty("operation").GetProperty("completedApps").GetInt32(), Is.Zero);
         Assert.That(page.GetProperty("operation").GetProperty("failedApps").GetInt32(), Is.EqualTo(1));
         Assert.That(page.GetProperty("items")[0].GetProperty("result").GetString(), Is.EqualTo("failed"));
-        Assert.That(page.GetProperty("operation").GetProperty("bytesTransferred").GetInt64(), Is.EqualTo(8));
+        Assert.That(page.GetProperty("operation").GetProperty("bytesTransferred").GetInt64(), Is.EqualTo(44));
         Assert.That(await File.ReadAllTextAsync(fixture.Marker("valorant")), Is.EqualTo("previous.manifest"));
         Assert.That(Directory.GetFiles(fixture.DirectoryPath, "*.tmp"), Is.Empty);
     }

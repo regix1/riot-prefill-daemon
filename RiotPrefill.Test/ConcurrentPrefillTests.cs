@@ -17,6 +17,7 @@ using FlatSharp;
 using LancachePrefill.Common;
 using LeagueToolkit.IO.ReleaseManifestFile;
 using RiotPrefill.Api;
+using RiotPrefill.Models;
 
 namespace RiotPrefill.Test;
 
@@ -58,7 +59,7 @@ public sealed class ConcurrentPrefillTests
         await fixture.Handler.Bodies[Fixture.Products[0]].Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var canceled = await fixture.TerminalAsync(ids[0]);
         Assert.That(canceled.GetProperty("operation").GetProperty("state").GetString(), Is.EqualTo("canceled"));
-        Assert.That(canceled.GetProperty("operation").GetProperty("bytesTransferred").GetInt64(), Is.EqualTo(8));
+        Assert.That(canceled.GetProperty("operation").GetProperty("bytesTransferred").GetInt64(), Is.EqualTo(44));
         Assert.That(fixture.Handler.Bodies[Fixture.Products[1]].Canceled.Task.IsCompleted, Is.False);
         Assert.That(fixture.Handler.Bodies[Fixture.Products[2]].Canceled.Task.IsCompleted, Is.False);
 
@@ -126,7 +127,7 @@ public sealed class ConcurrentPrefillTests
             fixture.Handler.ReleaseAll();
             var page = await fixture.TerminalAsync(id);
             Assert.That(page.GetProperty("items")[0].GetProperty("appId").GetString(), Is.EqualTo(Fixture.Products[0]));
-            Assert.That(page.GetProperty("operation").GetProperty("bytesTransferred").GetInt64(), Is.EqualTo(8));
+            Assert.That(page.GetProperty("operation").GetProperty("bytesTransferred").GetInt64(), Is.EqualTo(44));
             Assert.That(fixture.Handler.RangedRequests, Is.Zero);
             Assert.That(AppConfig.SkipDownloads, Is.True);
             Assert.That(AppConfig.DownloadWholeBundle, Is.False);
@@ -340,6 +341,12 @@ public sealed class ConcurrentPrefillTests
         internal int ActiveBodies => Bodies.Values.Count(body => body.Entered.Task.IsCompleted && !body.Drained.Task.IsCompleted);
         internal int PeakBodies { get; private set; }
         internal bool FailContent { get; set; }
+        // A made-up manifest served for every game instead of the one-chunk default, with every bundle answered at once.
+        internal ReleaseManifestBody? ServedManifest { get; set; }
+        // Goes into the name of every manifest, so a change is a new version.
+        internal string Version { get; set; } = "";
+        internal int ManifestRequests { get; private set; }
+        internal ConcurrentQueue<(string BundleKey, long Bytes)> ServedBundles { get; } = new();
         internal void ReleaseAll() { foreach (var body in Bodies.Values) body.Release.TrySetResult(); }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -348,15 +355,26 @@ public sealed class ConcurrentPrefillTests
             if (uri.Host == "clientconfig.rpg.riotgames.com")
             {
                 var product = Fixture.Products.Single(product => uri.Query.Contains(product, StringComparison.Ordinal));
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ClientConfig(product)) });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ClientConfig(product, Version)) });
             }
             if (uri.Host == "manifest.invalid")
             {
+                ManifestRequests++;
                 var index = Array.FindIndex(Fixture.Products, product => uri.AbsolutePath.Contains(product, StringComparison.Ordinal));
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Manifest((ulong)index + 1, new[] { new uint[] { 8 } })) });
+                byte[] manifest = ServedManifest == null
+                    ? Manifest((ulong)index + 1, new[] { new uint[] { 8 } })
+                    : ManifestBytes((ulong)index + 1, ServedManifest);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) });
             }
             Interlocked.Increment(ref _requests);
             if (request.Headers.Range != null) Interlocked.Increment(ref _ranged);
+            if (ServedManifest != null)
+            {
+                string bundleKey = Path.GetFileNameWithoutExtension(uri.AbsolutePath);
+                long bytes = RequestedBytes(request, bundleKey, ServedManifest.Bundles!);
+                ServedBundles.Enqueue((bundleKey, bytes));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[bytes]) });
+            }
             var productId = request.Headers.Host switch
             {
                 "lol.dyn.riotcdn.net" => Fixture.Products[0],
@@ -371,12 +389,22 @@ public sealed class ConcurrentPrefillTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
         }
 
-        // Riot's client config naming one live patchline, whose manifest this handler serves.
-        internal static string ClientConfig(string product) =>
-            "{\"keystone.products." + product + ".patchlines.live\":{\"platforms\":{\"win\":{\"configurations\":[{\"id\":\"NA\",\"patch_url\":\"https://manifest.invalid/" + product + ".manifest\"}]}}}}";
+        // The length of the range the request asks for, or of its whole bundle, which two parts of a game can both name.
+        internal static long RequestedBytes(HttpRequestMessage request, string bundleKey, IEnumerable<ReleaseManifestBundle> bundles)
+            => request.Headers.Range?.Ranges.Single() is { From: long first, To: long last }
+                ? last - first + 1
+                : bundles.Select(source => new Bundle(source)).First(bundle => bundle.Id.Value == bundleKey).LengthInBytes;
 
-        // Bundle n of the list gets id + n; chunk ids count up from id across every bundle.
+        // Riot's client config naming one live patchline, whose manifest this handler serves.
+        internal static string ClientConfig(string product, string version = "") =>
+            "{\"keystone.products." + product + ".patchlines.live\":{\"platforms\":{\"win\":{\"configurations\":[{\"id\":\"NA\",\"patch_url\":\"https://manifest.invalid/" + product + version + ".manifest\"}]}}}}";
+
         internal static byte[] Manifest(ulong id, uint[][] bundleChunkSizes)
+            => ManifestBytes(id, ManifestBody(id, bundleChunkSizes));
+
+        // Bundle n of the list gets id + n; chunk ids count up from id across every bundle.  One file without a
+        // language flag holds every chunk; a test that needs languages replaces the files and adds the list.
+        internal static ReleaseManifestBody ManifestBody(ulong id, uint[][] bundleChunkSizes)
         {
             var bundles = new ReleaseManifestBundle[bundleChunkSizes.Length];
             var chunkId = id;
@@ -391,7 +419,7 @@ public sealed class ConcurrentPrefillTests
                 bundles[index] = new ReleaseManifestBundle { ID = id + (ulong)index, Chunks = chunks };
             }
             var allChunks = bundles.SelectMany(bundle => bundle.Chunks!).ToArray();
-            var body = new ReleaseManifestBody
+            return new ReleaseManifestBody
             {
                 Bundles = bundles,
                 Files = new[] { new LeagueToolkit.IO.ReleaseManifestFile.ReleaseManifestFile
@@ -400,6 +428,10 @@ public sealed class ConcurrentPrefillTests
                     ChunkIDs = allChunks.Select(chunk => chunk.ID).ToArray()
                 } }
             };
+        }
+
+        internal static byte[] ManifestBytes(ulong id, ReleaseManifestBody body)
+        {
             var buffer = new byte[ReleaseManifestBody.Serializer.GetMaxSize(body)];
             var length = ReleaseManifestBody.Serializer.Write(buffer, body);
             using var compressor = new ZstdSharp.Compressor();
@@ -421,7 +453,8 @@ public sealed class ConcurrentPrefillTests
         internal readonly TaskCompletionSource Canceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Action? OnEntered;
-        internal int Bytes = 8;
+        // The bundle of the made-up manifest: one chunk of 8 bytes, 16 bytes for the chunk and 20 more bytes.
+        internal int Bytes = 44;
         private bool _read;
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {

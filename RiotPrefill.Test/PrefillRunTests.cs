@@ -126,7 +126,7 @@ public sealed class PrefillRunTests
         await using var fixture = await ConcurrentPrefillTests.Fixture.StartAsync(4);
         const string current = "valorant";
         const string missing = "league_of_legends";
-        await File.WriteAllTextAsync(fixture.Marker(current), "valorant.manifest");
+        await File.WriteAllTextAsync(fixture.Marker(current), StatusRevision);
         var response = await fixture.CallAsync("check-cache-status", new Dictionary<string, string>
         {
             ["cachedApps"] = JsonSerializer.Serialize(new[]
@@ -147,7 +147,7 @@ public sealed class PrefillRunTests
     {
         await using var fixture = await ConcurrentPrefillTests.Fixture.StartAsync(4);
         const string product = "valorant";
-        await File.WriteAllTextAsync(fixture.Marker(product), "valorant.manifest");
+        await File.WriteAllTextAsync(fixture.Marker(product), StatusRevision);
         fixture.Handler.Bodies[product].Release.TrySetResult();
         var firstId = Guid.NewGuid().ToString();
         var first = fixture.Identity(firstId);
@@ -164,7 +164,7 @@ public sealed class PrefillRunTests
         second["appIds"] = JsonSerializer.Serialize(new[] { product });
         second["cachedApps"] = JsonSerializer.Serialize(new[]
         {
-            new { appId = product, revision = "valorant.manifest" }
+            new { appId = product, revision = StatusRevision }
         });
         Assert.That((await fixture.CallAsync("prefill", second, secondId)).GetProperty("success").GetBoolean(), Is.True);
         Assert.That((await fixture.TerminalAsync(secondId)).GetProperty("items")[0].GetProperty("result").GetString(), Is.EqualTo("already_cached"));
@@ -179,7 +179,7 @@ public sealed class PrefillRunTests
         try
         {
             using var api = await CreateStatusApiAsync(directory, handler, StatusProduct);
-            var status = await api.GetSelectedAppsStatusAsync([new CachedAppInput { AppId = StatusProduct, Revision = StatusRevision }]);
+            SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([new CachedAppInput { AppId = StatusProduct, Revision = StatusRevision }], ["en"]);
             var app = status.Apps.Single();
             Assert.That(app.IsUpToDate, Is.True);
             Assert.That(app.DownloadSize, Is.Zero);
@@ -196,7 +196,7 @@ public sealed class PrefillRunTests
         {
             await File.WriteAllTextAsync(Path.Combine(directory, $"prefilledVersion-{StatusProduct}.txt"), StatusRevision);
             using var api = await CreateStatusApiAsync(directory, handler, StatusProduct);
-            var status = await api.GetSelectedAppsStatusAsync([]);
+            SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([], ["en"]);
             var app = status.Apps.Single();
             Assert.That(app.IsUpToDate, Is.False);
             Assert.That(app.DownloadSize, Is.GreaterThan(0));
@@ -208,15 +208,16 @@ public sealed class PrefillRunTests
     public async Task SelectedStatus_WithoutAManagerList_KeepsTheLocalMarkerAnswer()
     {
         var directory = Directory.CreateTempSubdirectory("riot-status-").FullName;
-        using var handler = new ConcurrentPrefillTests.LocalRequests();
+        using var handler = new FailingReleaseLookup(new ConcurrentPrefillTests.LocalRequests());
         try
         {
             await File.WriteAllTextAsync(Path.Combine(directory, $"prefilledVersion-{StatusProduct}.txt"), StatusRevision);
             using var api = await CreateStatusApiAsync(directory, handler, StatusProduct);
-            var status = await api.GetSelectedAppsStatusAsync(null);
+            SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync(null, ["en"]);
             var app = status.Apps.Single();
             Assert.That(app.IsUpToDate, Is.True);
             Assert.That(app.DownloadSize, Is.Zero);
+            Assert.That(handler.Requests, Is.Zero, "the marker answers without asking Riot for the version");
         }
         finally { Directory.Delete(directory, true); }
     }
@@ -229,7 +230,7 @@ public sealed class PrefillRunTests
         try
         {
             using var api = await CreateStatusApiAsync(directory, handler, StatusProduct, "bacon");
-            var status = await api.GetSelectedAppsStatusAsync([new CachedAppInput { AppId = StatusProduct, Revision = StatusRevision }]);
+            SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([new CachedAppInput { AppId = StatusProduct, Revision = StatusRevision }], ["en"]);
             var other = status.Apps.Single(app => app.AppId == "bacon");
             Assert.That(other.DownloadSize, Is.GreaterThan(0));
             Assert.That(status.TotalDownloadSize, Is.EqualTo(other.DownloadSize));
@@ -245,9 +246,11 @@ public sealed class PrefillRunTests
         try
         {
             using var api = await CreateStatusApiAsync(directory, handler, StatusProduct);
-            var sized = (await api.GetSelectedAppsStatusAsync(null)).Apps.Single();
+            AppStatus sized = (await api.GetSelectedAppsStatusAsync(null, ["en"])).Apps.Single();
+            // The version read fails, and the size read after it is answered.
             handler.Fail = true;
-            var status = await api.GetSelectedAppsStatusAsync([new CachedAppInput { AppId = StatusProduct, Revision = StatusRevision }]);
+            handler.FailuresLeft = 1;
+            SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([new CachedAppInput { AppId = StatusProduct, Revision = StatusRevision }], ["en"]);
             var app = status.Apps.Single();
             Assert.That(app.IsUpToDate, Is.False);
             Assert.That(app.DownloadSize, Is.EqualTo(sized.DownloadSize).And.GreaterThan(0));
@@ -256,8 +259,8 @@ public sealed class PrefillRunTests
     }
 
     private const string StatusProduct = "valorant";
-    // The release name the local test CDN reports for the product.
-    private const string StatusRevision = "valorant.manifest";
+    // The release name the local test CDN reports for the product, held in English.
+    private const string StatusRevision = "valorant.manifest|en";
 
     internal static async Task<RiotPrefillApi> CreateStatusApiAsync(string directory, HttpMessageHandler handler,
         params string[] selected)
@@ -273,8 +276,15 @@ public sealed class PrefillRunTests
     internal sealed class FailingReleaseLookup(HttpMessageHandler inner, string product = "") : DelegatingHandler(inner)
     {
         internal bool Fail { get; set; }
+        internal int FailuresLeft { get; set; } = int.MaxValue;
+        internal int Requests { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Fail && request.RequestUri!.AbsoluteUri.Contains(product, StringComparison.Ordinal) ? throw new HttpRequestException("Release lookup failed.") : base.SendAsync(request, cancellationToken);
+        {
+            Requests++;
+            return Fail && request.RequestUri!.AbsoluteUri.Contains(product, StringComparison.Ordinal) && FailuresLeft-- > 0
+                ? throw new HttpRequestException("Release lookup failed.")
+                : base.SendAsync(request, cancellationToken);
+        }
     }
 }

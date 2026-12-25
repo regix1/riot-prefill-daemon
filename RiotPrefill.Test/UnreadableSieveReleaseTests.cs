@@ -44,7 +44,7 @@ public sealed class UnreadableSieveReleaseTests
             await api.InitializeAsync();
             api.SetSelectedApps(new[] { TeamfightTacticsTests.Product });
 
-            PrefillResult result = await api.PrefillAsync(null, null, CancellationToken.None)
+            PrefillResult result = await api.PrefillAsync(null, null, ["en"], CancellationToken.None)
                 .WaitAsync(TeamfightTacticsTests.Bound);
 
             Assert.That(result.Success, Is.True, result.ErrorMessage);
@@ -53,7 +53,7 @@ public sealed class UnreadableSieveReleaseTests
                 Assert.That(handler.ManifestNames.Distinct(), Is.EqualTo(new[] { TeamfightTacticsTests.NewestManifest }));
                 Assert.That(
                     File.ReadAllText(Path.Combine(directory, $"prefilledVersion-{TeamfightTacticsTests.Product}.txt")),
-                    Is.EqualTo(TeamfightTacticsTests.NewestManifest));
+                    Is.EqualTo(TeamfightTacticsTests.NewestManifest + "|en"));
             });
         }
         finally

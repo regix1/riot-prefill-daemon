@@ -33,7 +33,7 @@ public sealed class RiotPrefillApi : IDisposable
 
     private int _isPrefilling;
     private readonly SemaphoreSlim _sizePassLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, long> _downloadSizeCache = new();
+    private readonly ConcurrentDictionary<(string AppId, string Version), long> _downloadSizeCache = new();
     private readonly ItemClaims _claims = new();
     private readonly RequestBudget _budget;
     internal RequestBudget Budget => _budget;
@@ -170,12 +170,13 @@ public sealed class RiotPrefillApi : IDisposable
 
     /// <summary>
     /// Reports cache status by comparing the Manager's stored revision with the current live
-    /// manifest revision for each requested product.
+    /// manifest revision and the picked languages for each requested product.
     /// </summary>
     [SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "Optional cache-status fields follow the existing cancellation parameter to preserve callers.")]
     public async Task<CacheStatusResult> CheckCacheStatusAsync(
         List<CachedAppInput> cachedApps,
+        IReadOnlyList<string> languages,
         CancellationToken cancellationToken = default,
         DateTimeOffset? expiresAtUtc = null,
         int? cacheStatusVersion = null)
@@ -280,7 +281,8 @@ public sealed class RiotPrefillApi : IDisposable
                         continue;
                     }
 
-                    var isUpToDate = StringComparer.Ordinal.Equals(storedRevision, currentRevision);
+                    CachedVersion stored = CachedVersion.Parse(storedRevision);
+                    bool isUpToDate = stored.Manifest == currentRevision && stored.Covers(languages);
                     apps.Add(new AppCacheStatus
                     {
                         AppId = cachedApp.AppId,
@@ -349,7 +351,7 @@ public sealed class RiotPrefillApi : IDisposable
     /// transferring any bytes — this is exactly what the CLI prints as "Total download size".
     /// </summary>
     public async Task<SelectedAppsStatus> GetSelectedAppsStatusAsync(IReadOnlyList<CachedAppInput>? cachedApps,
-        CancellationToken cancellationToken = default)
+        IReadOnlyList<string> languages, CancellationToken cancellationToken = default)
     {
         ThrowIfNotInitialized();
         ThrowIfDisposed();
@@ -367,41 +369,47 @@ public sealed class RiotPrefillApi : IDisposable
 
         var apps = new List<AppStatus>();
         long totalDownloadSize = 0;
+        // Each read of a server that never answers costs a whole request limit, so after the first one nothing more
+        // is asked, and every later game that needs a read has no size.
+        bool noAnswer = false;
 
         foreach (var appId in selectedAppIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var patchline = ResolvePatchline(appId);
-            var isUpToDate = HasPrefillMarker(appId);
+            // A manager request carries the list the run decides from, empty included; only a request from an
+            // older manager has no list, and then the languages in the container's own marker decide.  A new
+            // container has no markers.  Without a list no version is fetched, so that request costs what it did.
+            bool isUpToDate = cachedApps == null && CachedVersion.Parse(ReadPrefillMarker(appId)).Covers(languages);
             long? downloadSize = null;
 
             if (patchline != null)
             {
-                // A manager request carries the list the run decides from, empty included; only a request from an
-                // older manager has no list, and then the container's own marker decides, as before.  A new
-                // container has no markers.  Without a list no version is fetched, so that request costs what it did.
                 var currentVersion = string.Empty;
-                if (cachedApps != null)
+                if (cachedApps != null && !noAnswer)
                 {
                     try
                     {
                         currentVersion = await GetCurrentRevisionAsync(patchline, cancellationToken);
+                        CachedVersion stored = CachedVersion.Parse(cachedApps.FirstOrDefault(cached => string.Equals(
+                            cached.AppId, patchline.Value, StringComparison.OrdinalIgnoreCase))?.Revision);
+                        isUpToDate = stored.Manifest == currentVersion && stored.Covers(languages);
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
                         // An unreadable version is not proof the game is current; the size is still reported.
                         cancellationToken.ThrowIfCancellationRequested();
+                        noAnswer = ex is TimeoutException or OperationCanceledException;
                     }
                 }
-                isUpToDate = CachedAppInput.IsUpToDateForStatus(cachedApps, patchline.Value, currentVersion, isUpToDate);
 
                 // Only run the (network-touching) size pass for products that still need downloading.
-                if (!isUpToDate)
+                if (!isUpToDate && !noAnswer)
                 {
                     try
                     {
-                        downloadSize = await GetCachedDownloadSizeAsync(patchline, cancellationToken);
+                        downloadSize = await GetCachedDownloadSizeAsync(patchline, currentVersion, languages, cancellationToken);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -409,6 +417,7 @@ public sealed class RiotPrefillApi : IDisposable
                     }
                     catch (Exception ex)
                     {
+                        noAnswer = ex is TimeoutException or OperationCanceledException;
                         _progress.OnLog(LogLevel.Warning, $"Failed to get size for {DisplayNameFor(patchline)}: {ex.Message}");
                     }
                 }
@@ -434,43 +443,51 @@ public sealed class RiotPrefillApi : IDisposable
         };
     }
 
-    private async Task<long> GetCachedDownloadSizeAsync(Patchline patchline, CancellationToken cancellationToken)
+    // Without the version that was read for the "current" check the key finds nothing, and the size is counted anew.
+    private async Task<long> GetCachedDownloadSizeAsync(Patchline patchline, string manifestNames,
+        IReadOnlyList<string> languages, CancellationToken cancellationToken)
     {
-        if (_downloadSizeCache.TryGetValue(patchline.Value, out var size)) return size;
+        (string AppId, string Version) key = DownloadSizeKey(patchline, manifestNames, languages);
+        if (_downloadSizeCache.TryGetValue(key, out long size)) return size;
         await _sizePassLock.WaitAsync(cancellationToken);
         try
         {
-            if (_downloadSizeCache.TryGetValue(patchline.Value, out size)) return size;
-            size = await ComputeDownloadSizeAsync(patchline, cancellationToken);
-            _downloadSizeCache[patchline.Value] = size;
+            if (_downloadSizeCache.TryGetValue(key, out size)) return size;
+            (manifestNames, size) = await ComputeDownloadSizeAsync(patchline, languages, cancellationToken);
+            _downloadSizeCache[DownloadSizeKey(patchline, manifestNames, languages)] = size;
             return size;
         }
         finally { _sizePassLock.Release(); }
     }
 
-    private async Task<long> ComputeDownloadSizeAsync(Patchline patchline, CancellationToken cancellationToken)
+    // A size counts only for the version and the languages it was counted for.
+    private static (string AppId, string Version) DownloadSizeKey(Patchline patchline, string manifestNames,
+        IReadOnlyList<string> languages)
+        => (patchline.Value, new CachedVersion(manifestNames, languages).ToString());
+
+    private async Task<(string ManifestNames, long Size)> ComputeDownloadSizeAsync(Patchline patchline,
+        IReadOnlyList<string> languages, CancellationToken cancellationToken)
     {
         using var manifestHandler = new ManifestHandler(_console, _createClient(),
             _budget, "size", 1, _settings with { SkipDownloads = true }, _replace);
-        var manifestUrl = await manifestHandler.FindPatchlineReleaseAsync(patchline, cancellationToken);
-        var manifestPathOnDisk = await manifestHandler.DownloadManifestAsync(manifestUrl, cancellationToken);
-        var manifest = new ReleaseManifest(manifestPathOnDisk);
-        return manifestHandler.BuildDownloadQueue(manifest).Sum(e => e.TotalBytes);
+        IReadOnlyList<ReleasePart> parts = await manifestHandler.FindPatchlineReleaseAsync(patchline, cancellationToken);
+        (IReadOnlyList<Bundle> bundles, List<Request> downloadQueue) =
+            await manifestHandler.ReadPartsAsync(parts, languages, cancellationToken);
+        return (CachedVersion.ManifestNames(parts), BuildRequests(bundles, downloadQueue, null).Sum(e => e.TotalBytes2));
     }
 
     private async Task<string> GetCurrentRevisionAsync(Patchline patchline, CancellationToken cancellationToken)
     {
         using var manifestHandler = new ManifestHandler(_console, _createClient(),
             _budget, "cache-status", 1, _settings with { SkipDownloads = true }, _replace);
-        var manifestUrl = await manifestHandler.FindPatchlineReleaseAsync(patchline, cancellationToken);
-        if (string.IsNullOrWhiteSpace(manifestUrl)) return string.Empty;
-        return manifestUrl.Split('/').Last();
+        return CachedVersion.ManifestNames(await manifestHandler.FindPatchlineReleaseAsync(patchline, cancellationToken));
     }
 
     /// <summary>
     /// Runs the prefill operation, emitting structured progress events per product.
     /// </summary>
-    internal async Task<PrefillResult> PrefillAsync(PrefillRun? run, long? pieceBytes, CancellationToken cancellationToken)
+    internal async Task<PrefillResult> PrefillAsync(PrefillRun? run, long? pieceBytes, IReadOnlyList<string> languages,
+        CancellationToken cancellationToken)
     {
         ThrowIfNotInitialized();
         ThrowIfDisposed();
@@ -516,7 +533,7 @@ public sealed class RiotPrefillApi : IDisposable
                         : run.Options.CachedApps.FirstOrDefault(cached => string.Equals(
                             cached.AppId, patchline.Value, StringComparison.OrdinalIgnoreCase))?.Revision;
                     var outcome = await PrefillPatchlineAsync(patchline, app, versionBefore,
-                        force, progress, operationId, maxConcurrency, pieceBytes, cancellationToken);
+                        force, progress, operationId, maxConcurrency, pieceBytes, languages, cancellationToken);
                     totalBytesTransferred += outcome.Bytes;
                     cancellationToken.ThrowIfCancellationRequested();
                     var completedApp = new AppDownloadInfo
@@ -560,7 +577,8 @@ public sealed class RiotPrefillApi : IDisposable
                 }
                 finally
                 {
-                    _downloadSizeCache.TryRemove(patchline.Value, out _);
+                    foreach ((string AppId, string Version) key in _downloadSizeCache.Keys.Where(key => key.AppId == patchline.Value))
+                        _downloadSizeCache.TryRemove(key, out _);
                 }
             }
             progress.OnPrefillCompleted(new PrefillSummary
@@ -587,48 +605,49 @@ public sealed class RiotPrefillApi : IDisposable
 
     private async Task<PrefillPatchlineOutcome> PrefillPatchlineAsync(Patchline patchline, AppDownloadInfo appInfo,
         string? versionBefore, bool force, IPrefillProgress progress, string operationId, int maxConcurrency,
-        long? pieceBytes, CancellationToken cancellationToken)
+        long? pieceBytes, IReadOnlyList<string> languages, CancellationToken cancellationToken)
     {
         var console = new ApiConsoleAdapter(progress);
         using var manifestHandler = new ManifestHandler(console, _createClient(), _budget,
             operationId, maxConcurrency, _settings, _replace);
-        var manifestUrl = await manifestHandler.FindPatchlineReleaseAsync(patchline, cancellationToken);
-        var liveVersion = manifestUrl.Split('/').Last();
-        if (!force && versionBefore != null && !string.IsNullOrWhiteSpace(liveVersion) && versionBefore == liveVersion)
-            return new PrefillPatchlineOutcome(0, liveVersion, true, true);
+        IReadOnlyList<ReleasePart> parts = await manifestHandler.FindPatchlineReleaseAsync(patchline, cancellationToken);
+        string manifestNames = CachedVersion.ManifestNames(parts);
+        CachedVersion stored = CachedVersion.Parse(versionBefore);
+        // The manager stores the text it gets back, so a skipped game reports the stored one: a text with the picked
+        // languages alone would lose the others the cache holds.
+        if (!force && versionBefore != null && !string.IsNullOrWhiteSpace(manifestNames)
+            && stored.Manifest == manifestNames && stored.Covers(languages))
+            return new PrefillPatchlineOutcome(0, versionBefore, true, true);
 
-        var manifestPathOnDisk = await manifestHandler.DownloadManifestAsync(manifestUrl, cancellationToken);
-        var manifest = new ReleaseManifest(manifestPathOnDisk);
-        var downloadQueue = manifestHandler.BuildDownloadQueue(manifest);
-        // The cache writes one log line per request, when the request ends, so a whole bundle (up to 50 MB) shows
-        // nothing to the manager until it finishes.  A manager whose caches slice every file sends its slice size,
-        // and each bundle is asked for in pieces of that size, one range per request: the cache cannot split a
-        // request naming several ranges and sends the whole bundle for it.  A cache that keeps Riot files whole
-        // fetches the whole bundle for every piece, so without a size the bundle is asked for whole.
-        List<Request> requests;
-        if (pieceBytes is long piece)
-        {
-            // A bundle file is its chunks back to back, then 16 bytes per chunk and 20 more bytes.
-            var bundleBytes = manifest.Bundles.Select(source => new Bundle(source)).ToDictionary(bundle => bundle.Id.Value,
-                bundle => bundle.Chunks.Sum(chunk => (long)chunk.CompressedSize) + 16L * bundle.Chunks.Count + 20);
-            // The first piece of every bundle, then the second, and so on.  A cache whose slices are larger than a
-            // piece makes every piece of a slice wait while one request fetches it, so pieces in flight together come
-            // from different bundles: at 8 MiB slices, bundle by bundle was 94 Mb/s on first fill and this order 533 Mb/s.
-            requests = downloadQueue.Select(e => e.BundleKey).Distinct()
-                .SelectMany(bundleKey => Pieces(bundleKey, bundleBytes[bundleKey], piece))
-                .OrderBy(request => request.ByteRanges[0].Lower).ToList();
-        }
-        else
-        {
-            requests = downloadQueue.GroupBy(e => e.BundleKey).Select(bundle => new Request(bundle.Key,
-                bundle.OrderBy(e => e.LowerByteRange).Select(e => new ByteRange(e.LowerByteRange, e.UpperByteRange)).ToList())).ToList();
-        }
+        (IReadOnlyList<Bundle> bundles, List<Request> downloadQueue) =
+            await manifestHandler.ReadPartsAsync(parts, languages, cancellationToken);
+        List<Request> requests = BuildRequests(bundles, downloadQueue, pieceBytes);
         cancellationToken.ThrowIfCancellationRequested();
         using var downloader = new DownloadHandler(console, patchline, progress, appInfo.AppId, appInfo.Name,
             _createClient(), _lancacheAddress, _budget, operationId, maxConcurrency,
             pieceBytes is null ? _settings : _settings with { DownloadWholeBundle = false });
         var success = await downloader.DownloadQueuedChunksAsync(requests, cancellationToken, forceRecache: force);
-        return new PrefillPatchlineOutcome(downloader.BytesTransferred, liveVersion, false, success);
+        return new PrefillPatchlineOutcome(downloader.BytesTransferred,
+            new CachedVersion(manifestNames, languages).With(stored).ToString(), false, success);
+    }
+
+    /// <summary>
+    /// The requests a run sends for the queued chunks.  The size shown before a run is the sum of the same list.
+    /// </summary>
+    private static List<Request> BuildRequests(IReadOnlyList<Bundle> bundles, List<Request> downloadQueue, long? pieceBytes)
+    {
+        // The cache writes one log line per request, when the request ends, so a whole bundle (up to 50 MB) shows
+        // nothing to the manager until it finishes.  A manager whose caches slice every file sends its slice size,
+        // and each bundle is asked for in pieces of that size, one range per request: the cache cannot split a
+        // request naming several ranges and sends the whole bundle for it.  A cache that keeps Riot files whole
+        // fetches the whole bundle for every piece, so without a size the bundle is one piece.
+        Dictionary<string, long> bundleBytes = bundles.ToDictionary(bundle => bundle.Id.Value, bundle => bundle.LengthInBytes);
+        // The first piece of every bundle, then the second, and so on.  A cache whose slices are larger than a
+        // piece makes every piece of a slice wait while one request fetches it, so pieces in flight together come
+        // from different bundles: at 8 MiB slices, bundle by bundle was 94 Mb/s on first fill and this order 533 Mb/s.
+        return downloadQueue.Select(e => e.BundleKey).Distinct()
+            .SelectMany(bundleKey => Pieces(bundleKey, bundleBytes[bundleKey], pieceBytes ?? long.MaxValue))
+            .OrderBy(request => request.ByteRanges[0].Lower).ToList();
 
         static IEnumerable<Request> Pieces(string bundleKey, long bytes, long piece)
         {
@@ -666,9 +685,6 @@ public sealed class RiotPrefillApi : IDisposable
 
     private string PrefillMarkerPath(string slug)
         => Path.Combine(_configDirectory, $"prefilledVersion-{slug}.txt");
-
-    private bool HasPrefillMarker(string slug)
-        => File.Exists(PrefillMarkerPath(slug));
 
     private string? ReadPrefillMarker(string slug)
     {

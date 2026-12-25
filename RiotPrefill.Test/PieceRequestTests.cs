@@ -30,7 +30,7 @@ public sealed class PieceRequestTests
             new RunOptions { AppIds = new[] { "valorant" }, MaxConcurrency = 1 }, NullProgress.Instance);
         try
         {
-            await api.PrefillAsync(run, 1_048_576, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            await api.PrefillAsync(run, 1_048_576, ["en"], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
             // Bundle 1: chunks of 1 MiB, 1 MiB and 100 bytes, then 16 bytes per chunk and 20 more = 2,097,320 bytes.
             // Bundle 2: chunks of 1 MiB and 50 bytes, then 32 + 20 bytes = 1,048,678 bytes.
             Assert.That(handler.Requests, Is.EqualTo(new[]

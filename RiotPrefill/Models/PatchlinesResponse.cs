@@ -65,12 +65,14 @@
         public string[] allowed_http_fallback_hostnames { get; set; }
 
         // Products with an empty patch_url (Teamfight Tactics) name their release through the sieve service instead.
+        // League of Legends has both: its patch_url is the launcher, and the sieve service names the game itself.
         public PatchArtifact[] patch_artifacts { get; set; }
     }
 
     public class PatchArtifact
     {
         public string type { get; set; }
+        public string[] tags { get; set; }
         public PatchSieve patchsieve { get; set; }
     }
 

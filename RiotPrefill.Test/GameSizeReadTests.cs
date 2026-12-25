@@ -31,7 +31,7 @@ public sealed class GameSizeReadTests
             string rows;
             try
             {
-                SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([], CancellationToken.None)
+                SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([], ["en"], CancellationToken.None)
                     .WaitAsync(TeamfightTacticsTests.Bound);
                 // Read from the reply the manager gets, which decides from unavailableReasonCode.
                 using JsonDocument reply = JsonDocument.Parse(
