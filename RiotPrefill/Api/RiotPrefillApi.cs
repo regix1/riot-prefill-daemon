@@ -239,6 +239,7 @@ public sealed class RiotPrefillApi : IDisposable
                 inspectionToken = inspection.Token;
             }
 
+            bool markerErrorLogged = false;
             for (var index = 0; index < requestedApps.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -258,9 +259,25 @@ public sealed class RiotPrefillApi : IDisposable
 
                 try
                 {
-                    var storedRevision = string.IsNullOrWhiteSpace(cachedApp.Revision)
-                        ? ReadPrefillMarker(cachedApp.AppId)
-                        : cachedApp.Revision;
+                    string? storedRevision = cachedApp.Revision;
+                    if (string.IsNullOrWhiteSpace(storedRevision))
+                    {
+                        try
+                        {
+                            storedRevision = ReadPrefillMarker(cachedApp.AppId);
+                        }
+                        catch (Exception exception)
+                        {
+                            // One line for the whole answer: a folder that cannot be read refuses every mark in it.
+                            if (!markerErrorLogged)
+                            {
+                                _progress.OnLog(LogLevel.Warning, $"The mark of a finished game could not be read: {exception.Message}");
+                            }
+                            markerErrorLogged = true;
+                            if (useV2) apps.Add(CreateUnknown(cachedApp, CacheReason.InspectionFailed));
+                            continue;
+                        }
+                    }
                     if (string.IsNullOrWhiteSpace(storedRevision))
                     {
                         if (useV2) apps.Add(CreateUnknown(cachedApp, CacheReason.NoCacheEvidence));
@@ -372,6 +389,7 @@ public sealed class RiotPrefillApi : IDisposable
         // Each read of a server that never answers costs a whole request limit, so after the first one nothing more
         // is asked, and every later game that needs a read has no size.
         bool noAnswer = false;
+        bool markerErrorLogged = false;
 
         foreach (var appId in selectedAppIds)
         {
@@ -381,7 +399,25 @@ public sealed class RiotPrefillApi : IDisposable
             // A manager request carries the list the run decides from, empty included; only a request from an
             // older manager has no list, and then the languages in the container's own marker decide.  A new
             // container has no markers.  Without a list no version is fetched, so that request costs what it did.
-            bool isUpToDate = cachedApps == null && CachedVersion.Parse(ReadPrefillMarker(appId)).Covers(languages);
+            bool isUpToDate = false;
+            bool markerUnread = false;
+            if (cachedApps == null)
+            {
+                try
+                {
+                    isUpToDate = CachedVersion.Parse(ReadPrefillMarker(appId)).Covers(languages);
+                }
+                catch (Exception exception)
+                {
+                    // One line for the whole answer: a folder that cannot be read refuses every mark in it.
+                    if (!markerErrorLogged)
+                    {
+                        _progress.OnLog(LogLevel.Warning, $"The mark of a finished game could not be read: {exception.Message}");
+                    }
+                    markerErrorLogged = true;
+                    markerUnread = true;
+                }
+            }
             long? downloadSize = null;
 
             if (patchline != null)
@@ -405,7 +441,7 @@ public sealed class RiotPrefillApi : IDisposable
                 }
 
                 // Only run the (network-touching) size pass for products that still need downloading.
-                if (!isUpToDate && !noAnswer)
+                if (!isUpToDate && !noAnswer && !markerUnread)
                 {
                     try
                     {
@@ -688,8 +724,15 @@ public sealed class RiotPrefillApi : IDisposable
 
     private string? ReadPrefillMarker(string slug)
     {
-        var path = PrefillMarkerPath(slug);
-        return File.Exists(path) ? File.ReadAllText(path) : null;
+        try
+        {
+            return File.ReadAllText(PrefillMarkerPath(slug));
+        }
+        // Only a missing file means that the game was not prefilled.
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     private Task<bool> WritePrefillMarkerAsync(AppDownloadInfo app, string version, PrefillRun? run,
