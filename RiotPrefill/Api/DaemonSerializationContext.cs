@@ -1,7 +1,5 @@
 #nullable enable
 
-using System.Text.Json.Serialization;
-
 namespace RiotPrefill.Api;
 
 [JsonSourceGenerationOptions(

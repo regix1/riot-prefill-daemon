@@ -6,12 +6,10 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
-using System.Threading.Tasks;
 using RiotPrefill.Handlers;
 using RiotPrefill.Models;
 using Spectre.Console;
 using Spectre.Console.Rendering;
-using Spectre.Console.Testing;
 
 namespace RiotPrefill.Test;
 

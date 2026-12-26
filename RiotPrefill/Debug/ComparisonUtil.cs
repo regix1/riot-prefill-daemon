@@ -1,6 +1,4 @@
-﻿using RiotPrefill.Models;
-
-namespace RiotPrefill.Debug
+﻿namespace RiotPrefill.Debug
 {
     //TODO rename
     public sealed class ComparisonUtil

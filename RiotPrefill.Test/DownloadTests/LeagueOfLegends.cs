@@ -1,9 +1,6 @@
 ﻿using RiotPrefill.Handlers;
 using System.Collections.Generic;
-using System.Diagnostics;
-using LeagueToolkit.IO.ReleaseManifestFile;
 using RiotPrefill.Models;
-using RiotPrefill.ReleaseManifestFile;
 using Spectre.Console;
 
 namespace RiotPrefill.Test.DownloadTests

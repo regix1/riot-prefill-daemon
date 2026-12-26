@@ -11,7 +11,6 @@ using LancachePrefill.Common;
 using RiotPrefill.Api;
 using RiotPrefill.Handlers;
 using RiotPrefill.Models;
-using Spectre.Console.Testing;
 
 namespace RiotPrefill.Test;
 

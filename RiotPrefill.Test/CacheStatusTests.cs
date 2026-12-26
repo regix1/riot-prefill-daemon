@@ -10,9 +10,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
-using System.Threading.Tasks;
 using LancachePrefill.Common;
-using NUnit.Framework;
 using RiotPrefill.Api;
 
 namespace RiotPrefill.Test;

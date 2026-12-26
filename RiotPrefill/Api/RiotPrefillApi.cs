@@ -1,12 +1,5 @@
 #nullable enable
 
-using RiotPrefill.Handlers;
-using RiotPrefill.Models;
-using RiotPrefill.ReleaseManifestFile;
-using RiotPrefill.Settings;
-using ByteSizeLib;
-using Spectre.Console;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 
 namespace RiotPrefill.Api;
