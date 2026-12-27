@@ -79,6 +79,33 @@ public sealed class LeagueGamePartTests
             Is.EqualTo(new[] { "2 0-9", "3 0-19", "4 0-34", "5 0-6" }));
     }
 
+    [Test]
+    public async Task APartManifestWithOnlyTaggedFilesIsAcceptedAndQueued()
+    {
+        ReleaseManifestBody taggedOnly = LocalRequests.ManifestBody(1, [[10]]);
+        taggedOnly.Languages = [new ReleaseManifestLanguage { ID = 1, Name = "videos_pc" }];
+        taggedOnly.Files =
+        [
+            new ManifestFile
+            {
+                ID = 1,
+                Name = "intro",
+                LanguageFlags = 1UL,
+                ChunkIDs = [taggedOnly.Bundles![0].Chunks![0].ID]
+            }
+        ];
+        using var handler = new LocalRequests { ServedManifest = taggedOnly };
+        using var manifestHandler = new ManifestHandler(new ApiConsoleAdapter(NullProgress.Instance),
+            new HttpClient(handler, false), null, "test", 1, new DownloadSettings(true, false, false, _directory));
+
+        (_, List<Request> downloadQueue) = await manifestHandler.ReadPartsAsync(
+            [new ReleasePart("https://manifest.invalid/valorant.manifest", ["videos_pc"])], ["en"]);
+
+        Assert.That(downloadQueue.Select(request => $"{request.BundleKey.TrimStart('0')} {request.LowerByteRange}-{request.UpperByteRange}"),
+            Is.EqualTo(new[] { "1 0-9" }));
+        Assert.That(File.Exists(Path.Combine(_directory, "valorant.manifest")), Is.True);
+    }
+
     [TestCase("/products/lol/version-sets/NA1")]
     [TestCase(OldGame)]
     [TestCase("0000000000000005.bundle")]

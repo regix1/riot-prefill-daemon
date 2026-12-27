@@ -238,8 +238,9 @@
                 var bytes = await ReadWithinTimeoutAsync(token => response.Content.ReadAsByteArrayAsync(token),
                     ManifestBodyTimeout, cancellationToken);
                 // A manifest that cannot be read, or names nothing to download, is not kept: the next run asks for it again.
-                // The kept manifest serves every choice of languages, so all of them count here.
-                BuildDownloadQueue(new ReleaseManifest(bytes), ["all"], []);
+                // The kept manifest serves every choice of languages and part tags, so all of its listed entries count here.
+                ReleaseManifest fetched = new ReleaseManifest(bytes);
+                BuildDownloadQueue(fetched, [], (fetched.Languages ?? []).Select(entry => entry.Name).ToList());
                 await CommitAsync(cachedFileName, bytes, cancellationToken, _replace);
                 return cachedFileName;
             }
@@ -281,7 +282,7 @@
                 bool isLanguage = entry.Name is [>= 'a' and <= 'z', >= 'a' and <= 'z', '_', >= 'A' and <= 'Z', >= 'A' and <= 'Z'];
                 bool taken = tags.Contains(entry.Name)
                     || languages.Any(language => language == "all" ? isLanguage : CachedVersion.Includes(language, entry.Name));
-                if (taken)
+                if (taken && entry.ID is >= 1 and <= 64)
                 {
                     bits |= 1UL << (entry.ID - 1);
                 }

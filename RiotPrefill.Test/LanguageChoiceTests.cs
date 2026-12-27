@@ -52,6 +52,21 @@ public sealed class LanguageChoiceTests
         Assert.That(Taken(germanThird, ["de_DE"]), Is.EqualTo(new[] { "base", "german" }));
     }
 
+    [Test]
+    public void LanguageIdsOutsideBitRangeTakeNoFiles()
+    {
+        ReleaseManifestBody body = MadeUpManifest([(1, "de_DE"), (64, "fr_FR"), (65, "en_US"), (0, "ja_JP")],
+            ("base", 0), ("german", 1UL << 0), ("french", 1UL << 63));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Taken(body, ["en_US"]), Is.EqualTo(new[] { "base" }));
+            Assert.That(Taken(body, ["ja_JP"]), Is.EqualTo(new[] { "base" }));
+            Assert.That(Taken(body, ["fr_FR"]), Is.EqualTo(new[] { "base", "french" }));
+            Assert.That(Taken(body, ["de_DE"]), Is.EqualTo(new[] { "base", "german" }));
+        });
+    }
+
     [TestCase(new[] { "de_DE", "en_US" }, new[] { "base", "german", "american", "american and german" })]
     [TestCase(new[] { "fr" }, new[] { "base" })]
     [TestCase(new[] { "en" }, new[] { "base", "american", "british", "american and german" })]
