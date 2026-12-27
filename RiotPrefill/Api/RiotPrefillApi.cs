@@ -109,7 +109,15 @@ public sealed class RiotPrefillApi : IDisposable
         string? json;
         lock (SelectedAppsLock)
         {
-            json = File.Exists(SelectedAppsPath) ? File.ReadAllText(SelectedAppsPath) : null;
+            try
+            {
+                json = File.ReadAllText(SelectedAppsPath);
+            }
+            // Only a missing file or folder means no selection was saved.
+            catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+            {
+                json = null;
+            }
         }
 
         if (json != null)

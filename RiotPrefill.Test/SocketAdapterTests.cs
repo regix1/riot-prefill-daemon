@@ -1,8 +1,11 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading;
@@ -132,6 +135,135 @@ public sealed class SocketAdapterTests
         Assert.That(progress.GetProperty("data").GetProperty("state").GetString(), Is.EqualTo("failed"));
 
         await server.StopAsync();
+    }
+
+    [Test]
+    public async Task StopAndDispose_WithHeldPrefillAndHeldCommand_CompletesWithinStopLimit()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("riot-stop-limit-").FullName;
+        using var handler = new HeldRequests();
+        var protocol = new PrefillProtocol(20, "2", "20");
+        var commands = new SocketCommandInterface(
+            0,
+            protocol,
+            () => new HttpClient(handler, false),
+            tempDir,
+            tempDir,
+            "127.0.0.1");
+        FramedClient client = null;
+        Task stopAndDispose = Task.CompletedTask;
+        try
+        {
+            await commands.StartAsync();
+            client = await FramedClient.ConnectAsync(commands.BoundTcpPort);
+
+            string prefillId = Guid.NewGuid().ToString();
+            await client.SendAsync(new CommandRequest
+            {
+                Id = prefillId,
+                Type = "prefill",
+                Parameters = new Dictionary<string, string>
+                {
+                    ["protocolVersion"] = "2",
+                    ["daemonInstanceId"] = protocol.DaemonInstanceId,
+                    ["appIds"] = JsonSerializer.Serialize(new List<string> { "valorant" }, DaemonSerializationContext.Default.ListString),
+                    ["maxConcurrency"] = "1"
+                }
+            });
+
+            using (var acceptTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (true)
+                {
+                    JsonElement message = await client.ReadAsync(acceptTimeout.Token);
+                    if (message.TryGetProperty("id", out JsonElement id) && id.GetString() == prefillId)
+                    {
+                        Assert.That(message.GetProperty("success").GetBoolean(), Is.True, message.ToString());
+                        Assert.That(message.GetProperty("data").GetProperty("state").GetString(), Is.EqualTo("running"));
+                        break;
+                    }
+                }
+            }
+
+            string statusId = Guid.NewGuid().ToString();
+            string cachedApps = JsonSerializer.Serialize(
+                new List<CachedAppInput> { new() { AppId = "league_of_legends", Revision = "old.manifest|en" } },
+                DaemonSerializationContext.Default.ListCachedAppInput);
+            await client.SendAsync(new CommandRequest
+            {
+                Id = statusId,
+                Type = "check-cache-status",
+                Parameters = new Dictionary<string, string>
+                {
+                    ["cachedApps"] = cachedApps
+                }
+            });
+
+            await Task.WhenAll(handler.PrefillHeld.Task, handler.CommandHeld.Task)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(handler.PrefillHeld.Task.IsCompleted, Is.True);
+            Assert.That(handler.CommandHeld.Task.IsCompleted, Is.True);
+
+            Stopwatch timer = Stopwatch.StartNew();
+            stopAndDispose = Task.Run(async () =>
+            {
+                await commands.StopAsync();
+                commands.Dispose();
+            });
+            await stopAndDispose.WaitAsync(TimeSpan.FromSeconds(10));
+            timer.Stop();
+
+            Assert.That(timer.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(5)));
+            Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(7)));
+        }
+        finally
+        {
+            handler.Release.TrySetResult();
+            if (!stopAndDispose.IsCompleted)
+            {
+                try
+                {
+                    await stopAndDispose.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
+            if (client != null)
+            {
+                await client.DisposeAsync();
+            }
+            commands.Dispose();
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    private sealed class HeldRequests : HttpMessageHandler
+    {
+        public TaskCompletionSource PrefillHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource CommandHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string query = request.RequestUri?.Query ?? string.Empty;
+            if (query.Contains("valorant", StringComparison.Ordinal))
+            {
+                PrefillHeld.TrySetResult();
+                await Release.Task;
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+            if (query.Contains("league_of_legends", StringComparison.Ordinal))
+            {
+                CommandHeld.TrySetResult();
+                await Release.Task;
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }
     }
 
     internal sealed class FramedClient : IAsyncDisposable

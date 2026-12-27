@@ -79,6 +79,53 @@ public sealed class ConfigFolderTests
     }
 
     [Test]
+    public async Task MissingConfigFolder_CountsAllFourGames()
+    {
+        string config = Directory.CreateTempSubdirectory("riot-config-").FullName;
+        try
+        {
+            using RiotPrefillApi api = await StartAsync(config);
+            Directory.Delete(config, true);
+
+            List<string> selected = api.GetSelectedApps();
+            Assert.That(selected, Is.EquivalentTo(new[] { "league_of_legends", "valorant", "bacon", "teamfighttactics" }));
+        }
+        finally
+        {
+            if (Directory.Exists(config))
+            {
+                Directory.Delete(config, true);
+            }
+        }
+    }
+
+    [Test]
+    public async Task UnreadableConfigFolder_ThrowsInsteadOfSelectingAllGames()
+    {
+        string config = Directory.CreateTempSubdirectory("riot-config-").FullName;
+        try
+        {
+            using RiotPrefillApi api = await StartAsync(config);
+            Directory.Delete(config, true);
+            // A self-referencing link fails deterministically regardless of user permissions.
+            Directory.CreateSymbolicLink(config, config);
+
+            Assert.Throws<IOException>(() => api.GetSelectedApps());
+        }
+        finally
+        {
+            if (new DirectoryInfo(config).LinkTarget != null)
+            {
+                File.Delete(config);
+            }
+            else if (Directory.Exists(config))
+            {
+                Directory.Delete(config, true);
+            }
+        }
+    }
+
+    [Test]
     public async Task StartupLogPath_IsInsideTheCacheFolder()
     {
         string? previous = FileLogger.LogFilePath;

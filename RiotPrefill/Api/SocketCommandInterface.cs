@@ -20,6 +20,8 @@ public sealed class SocketCommandInterface : IDisposable
     internal const int MaxLanguages = 60;
     // "\z", because "$" would also accept a line break after the code.
     private static readonly Regex LanguageEntry = new(@"^(all|[a-z]{2}(_[A-Z]{2})?)\z", RegexOptions.CultureInvariant);
+    // Above the 5 seconds a sent renewal may take and below the 7 seconds the manager waits.
+    private static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(6);
     private readonly SocketServer _socketServer;
     private readonly SocketProgress _progress;
     private readonly CancellationTokenSource _cts = new();
@@ -78,10 +80,21 @@ public sealed class SocketCommandInterface : IDisposable
 
     public async Task StopAsync()
     {
-        _cts.Cancel();
-        await _prefillOperation.DisposeAsync();
-        await _socketServer.StopAsync();
-        _progress.OnLog(LogLevel.Info, "Socket command interface stopped");
+        using var deadline = new CancellationTokenSource(StopLimit);
+        // CancelAsync transitions the token without running blocking callbacks on this thread; both drains share the limit.
+        Task cancelTask = _cts.CancelAsync();
+        Task drainTask = Task.WhenAll(cancelTask, _prefillOperation.DisposeAsync().AsTask(), _socketServer.StopAsync());
+        try
+        {
+            await drainTask.WaitAsync(deadline.Token);
+            _progress.OnLog(LogLevel.Info, "Socket command interface stopped");
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            _progress.OnLog(LogLevel.Warning, $"Socket command interface did not stop within {StopLimit.TotalSeconds:0} seconds");
+            // The process ends now, so Dispose skips draining and leaves resources held work still uses.
+            _disposed = true;
+        }
     }
 
     private async Task<CommandResponse> HandleCommandAsync(CommandRequest request, CancellationToken cancellationToken)

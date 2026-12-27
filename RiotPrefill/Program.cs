@@ -1,5 +1,6 @@
 #nullable enable
 
+using System.Runtime.InteropServices;
 using RiotPrefill.Api;
 
 namespace RiotPrefill
@@ -90,6 +91,13 @@ namespace RiotPrefill
                     Console.WriteLine("\nShutdown signal received...");
                     cts.Cancel();
                 };
+
+                // Docker stops a container with this signal. Without a handler the process ends at once.
+                using PosixSignalRegistration stopSignal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                {
+                    context.Cancel = true;
+                    cts.Cancel();
+                });
 
                 // Optional max-lifetime self-shutdown. If PREFILL_MAX_LIFETIME_SECONDS is a positive
                 // integer, schedule a one-shot timer that cancels the host CTS so the daemon exits cleanly.
