@@ -280,7 +280,7 @@ public sealed class SocketServer : IAsyncDisposable
         => commandType.ToLowerInvariant() switch
         {
             "cancel-prefill" or "change-concurrency" or "status" or "shutdown" or "get-operation" => DaemonCommandLane.Control,
-            "prefill" or "set-selected-apps" or "clear-cache" or "get-selected-apps-status" => DaemonCommandLane.Serialized,
+            "prefill" or "set-selected-apps" or "clear-cache" => DaemonCommandLane.Serialized,
             _ => DaemonCommandLane.Concurrent
         };
 

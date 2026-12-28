@@ -241,6 +241,112 @@ public sealed class SocketAdapterTests
         }
     }
 
+    [Test]
+    public async Task ClearCache_WhileCheckCacheStatusWaitsOnServer_ReturnsCacheInUse()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("riot-cache-check-clear-").FullName;
+        Directory.CreateDirectory(AppConfig.CacheDir);
+        string marker = Path.Combine(AppConfig.CacheDir, "held-" + Guid.NewGuid().ToString("N") + ".bin");
+        await File.WriteAllBytesAsync(marker, new byte[] { 1 });
+
+        using var handler = new HeldRequests();
+        var protocol = new PrefillProtocol(20, "2", "20");
+        var commands = new SocketCommandInterface(
+            0,
+            protocol,
+            () => new HttpClient(handler, false),
+            tempDir,
+            tempDir,
+            "127.0.0.1");
+        FramedClient checkClient = null;
+        FramedClient clearClient = null;
+        try
+        {
+            await commands.StartAsync();
+            checkClient = await FramedClient.ConnectAsync(commands.BoundTcpPort);
+            clearClient = await FramedClient.ConnectAsync(commands.BoundTcpPort);
+
+            string statusId = Guid.NewGuid().ToString();
+            string cachedApps = JsonSerializer.Serialize(
+                new List<CachedAppInput> { new() { AppId = "league_of_legends", Revision = "old.manifest|en" } },
+                DaemonSerializationContext.Default.ListCachedAppInput);
+            await checkClient.SendAsync(new CommandRequest
+            {
+                Id = statusId,
+                Type = "check-cache-status",
+                Parameters = new Dictionary<string, string>
+                {
+                    ["cachedApps"] = cachedApps
+                }
+            });
+
+            await handler.CommandHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await clearClient.SendAsync(new CommandRequest
+            {
+                Id = "clear-during-check",
+                Type = "clear-cache"
+            });
+
+            JsonElement clearReply;
+            using (var replyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (true)
+                {
+                    JsonElement message = await clearClient.ReadAsync(replyTimeout.Token);
+                    if (message.TryGetProperty("id", out JsonElement id) && id.GetString() == "clear-during-check")
+                    {
+                        clearReply = message;
+                        break;
+                    }
+                }
+            }
+
+            Assert.That(clearReply.GetProperty("success").GetBoolean(), Is.False, clearReply.ToString());
+            Assert.That(
+                clearReply.TryGetProperty("errorCode", out JsonElement errorCode) ? errorCode.GetString() : null,
+                Is.EqualTo("cache-in-use"),
+                clearReply.ToString());
+            Assert.That(File.Exists(marker), Is.True);
+
+            handler.Release.TrySetResult();
+            using (var statusTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (true)
+                {
+                    JsonElement message = await checkClient.ReadAsync(statusTimeout.Token);
+                    if (message.TryGetProperty("id", out JsonElement id) && id.GetString() == statusId)
+                    {
+                        Assert.That(message.GetProperty("success").GetBoolean(), Is.True, message.ToString());
+                        break;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            handler.Release.TrySetResult();
+            if (checkClient != null)
+            {
+                await checkClient.DisposeAsync();
+            }
+            if (clearClient != null)
+            {
+                await clearClient.DisposeAsync();
+            }
+            await commands.StopAsync();
+            commands.Dispose();
+            if (File.Exists(marker))
+            {
+                File.Delete(marker);
+            }
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
     private sealed class HeldRequests : HttpMessageHandler
     {
         public TaskCompletionSource PrefillHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

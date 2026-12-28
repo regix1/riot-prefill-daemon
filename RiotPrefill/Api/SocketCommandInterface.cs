@@ -28,6 +28,10 @@ public sealed class SocketCommandInterface : IDisposable
     private readonly OwnedOperationCoordinator _prefillOperation;
     private readonly PrefillProtocol _protocol;
     private readonly RiotPrefillApi _api;
+    // Size passes and cache checks share the cache folder lifecycle with clear-cache, so a delete runs only while
+    // none is active and holds the lock across the delete so work that starts then waits for it to end.
+    private readonly SemaphoreSlim _cacheFolderLock = new(1, 1);
+    private int _cacheFolderUsers;
     private bool _disposed;
 
     public SocketCommandInterface(string socketPath, TimeProvider? clock = null)
@@ -273,7 +277,10 @@ public sealed class SocketCommandInterface : IDisposable
     private async Task<CommandResponse> HandleGetSelectedAppsStatusAsync(CommandRequest request, CancellationToken cancellationToken)
     {
         if (ReadLanguages(request.Parameters) is not { } languages) return Reject(request, "invalid-languages");
-        SelectedAppsStatus status = await _api.GetSelectedAppsStatusAsync(ParseCachedApps(request.Parameters), languages, cancellationToken);
+        List<CachedAppInput>? cachedApps = ParseCachedApps(request.Parameters);
+        SelectedAppsStatus status = await UseCacheFolderAsync(
+            () => _api.GetSelectedAppsStatusAsync(cachedApps, languages, cancellationToken),
+            cancellationToken);
 
         return new CommandResponse
         {
@@ -414,17 +421,43 @@ public sealed class SocketCommandInterface : IDisposable
     private CommandResponse HandleClearCache(CommandRequest request)
     {
         if (_prefillOperation.IsRunning || _api.IsPrefilling) return Reject(request, "prefill-active");
-        var result = RiotPrefillApi.ClearCache();
-
-        return new CommandResponse
+        bool locked = _cacheFolderLock.Wait(0);
+        try
         {
-            Id = request.Id,
-            Success = result.Success,
-            ErrorCode = result.Success ? null : "clear-failed",
-            Data = result,
-            Message = result.Message,
-            CompletedAt = DateTime.UtcNow
-        };
+            if (!locked || Volatile.Read(ref _cacheFolderUsers) > 0) return Reject(request, "cache-in-use");
+            ClearCacheResult result = RiotPrefillApi.ClearCache();
+
+            return new CommandResponse
+            {
+                Id = request.Id,
+                Success = result.Success,
+                ErrorCode = result.Success ? null : "clear-failed",
+                Data = result,
+                Message = result.Message,
+                CompletedAt = DateTime.UtcNow
+            };
+        }
+        finally
+        {
+            if (locked) _cacheFolderLock.Release();
+        }
+    }
+
+    // Raises the count clear-cache checks for the whole of the work. The lock is taken only to raise it, so work that
+    // starts while a clear deletes the folder waits for the delete to end.
+    private async Task<T> UseCacheFolderAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
+    {
+        await _cacheFolderLock.WaitAsync(cancellationToken);
+        Interlocked.Increment(ref _cacheFolderUsers);
+        _cacheFolderLock.Release();
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _cacheFolderUsers);
+        }
     }
 
     private CommandResponse HandleGetCacheInfo(CommandRequest request)
@@ -502,12 +535,14 @@ public sealed class SocketCommandInterface : IDisposable
             };
         }
 
-        var status = await _api.CheckCacheStatusAsync(
-            cachedApps,
-            languages,
-            cancellationToken,
-            expiresAtUtc,
-            cacheStatusVersion);
+        CacheStatusResult status = await UseCacheFolderAsync(
+            () => _api.CheckCacheStatusAsync(
+                cachedApps,
+                languages,
+                cancellationToken,
+                expiresAtUtc,
+                cacheStatusVersion),
+            cancellationToken);
 
         return new CommandResponse
         {
@@ -548,6 +583,7 @@ public sealed class SocketCommandInterface : IDisposable
         _cts.Dispose();
         _api.Dispose();
         _socketServer.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _cacheFolderLock.Dispose();
         _disposed = true;
 
         GC.SuppressFinalize(this);
