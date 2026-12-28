@@ -51,7 +51,7 @@ public sealed class SelectedAppsSizeAndClearTests
                     ["appIds"] = "[\"valorant\"]"
                 }
             });
-            JsonElement selectReply = await ReadReplyAsync(workClient, "select-1", TimeSpan.FromSeconds(5));
+            JsonElement selectReply = await workClient.ReadReplyAsync("select-1", TimeSpan.FromSeconds(5));
             Assert.That(selectReply.GetProperty("success").GetBoolean(), Is.True, selectReply.ToString());
 
             await sizeClient.SendAsync(new CommandRequest
@@ -78,7 +78,7 @@ public sealed class SelectedAppsSizeAndClearTests
             JsonElement prefillReply;
             try
             {
-                prefillReply = await ReadReplyAsync(workClient, prefillId, TimeSpan.FromSeconds(5));
+                prefillReply = await workClient.ReadReplyAsync(prefillId, TimeSpan.FromSeconds(5));
             }
             catch (OperationCanceledException)
             {
@@ -95,12 +95,13 @@ public sealed class SelectedAppsSizeAndClearTests
                 while (true)
                 {
                     drainTimeout.Token.ThrowIfCancellationRequested();
+                    string statusId = "status-" + Guid.NewGuid().ToString("N");
                     await workClient.SendAsync(new CommandRequest
                     {
-                        Id = "status-" + Guid.NewGuid().ToString("N"),
+                        Id = statusId,
                         Type = "status"
                     });
-                    JsonElement statusReply = await ReadMatchingAsync(workClient, drainTimeout.Token);
+                    JsonElement statusReply = await workClient.ReadReplyAsync(statusId, TimeSpan.FromSeconds(5), drainTimeout.Token);
                     if (statusReply.GetProperty("data").GetProperty("activeOperations").GetArrayLength() == 0)
                     {
                         break;
@@ -117,7 +118,7 @@ public sealed class SelectedAppsSizeAndClearTests
             JsonElement clearReply;
             try
             {
-                clearReply = await ReadReplyAsync(workClient, "clear-1", TimeSpan.FromSeconds(5));
+                clearReply = await workClient.ReadReplyAsync("clear-1", TimeSpan.FromSeconds(5));
             }
             catch (OperationCanceledException)
             {
@@ -134,7 +135,7 @@ public sealed class SelectedAppsSizeAndClearTests
             Assert.That(File.Exists(marker), Is.True, "clear-cache deleted cache files during get-selected-apps-status.");
 
             gate.Release.TrySetResult();
-            JsonElement sizeReply = await ReadReplyAsync(sizeClient, "size-1", TimeSpan.FromSeconds(5));
+            JsonElement sizeReply = await sizeClient.ReadReplyAsync("size-1", TimeSpan.FromSeconds(5));
             Assert.That(sizeReply.GetProperty("success").GetBoolean(), Is.True, sizeReply.ToString());
             Assert.That(sizeReply.GetProperty("data").GetProperty("totalDownloadSize").GetInt64(), Is.GreaterThan(0));
         }
@@ -159,36 +160,6 @@ public sealed class SelectedAppsSizeAndClearTests
             if (Directory.Exists(tempDir))
             {
                 Directory.Delete(tempDir, true);
-            }
-        }
-    }
-
-    private static async Task<JsonElement> ReadReplyAsync(
-        SocketAdapterTests.FramedClient client,
-        string id,
-        TimeSpan timeout)
-    {
-        using var limit = new CancellationTokenSource(timeout);
-        while (true)
-        {
-            JsonElement message = await client.ReadAsync(limit.Token);
-            if (message.TryGetProperty("id", out JsonElement key) && key.GetString() == id)
-            {
-                return message;
-            }
-        }
-    }
-
-    private static async Task<JsonElement> ReadMatchingAsync(
-        SocketAdapterTests.FramedClient client,
-        CancellationToken cancellationToken)
-    {
-        while (true)
-        {
-            JsonElement message = await client.ReadAsync(cancellationToken);
-            if (message.TryGetProperty("id", out _))
-            {
-                return message;
             }
         }
     }

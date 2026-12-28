@@ -171,19 +171,9 @@ public sealed class SocketAdapterTests
                 }
             });
 
-            using (var acceptTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-            {
-                while (true)
-                {
-                    JsonElement message = await client.ReadAsync(acceptTimeout.Token);
-                    if (message.TryGetProperty("id", out JsonElement id) && id.GetString() == prefillId)
-                    {
-                        Assert.That(message.GetProperty("success").GetBoolean(), Is.True, message.ToString());
-                        Assert.That(message.GetProperty("data").GetProperty("state").GetString(), Is.EqualTo("running"));
-                        break;
-                    }
-                }
-            }
+            JsonElement message = await client.ReadReplyAsync(prefillId, TimeSpan.FromSeconds(5));
+            Assert.That(message.GetProperty("success").GetBoolean(), Is.True, message.ToString());
+            Assert.That(message.GetProperty("data").GetProperty("state").GetString(), Is.EqualTo("running"));
 
             string statusId = Guid.NewGuid().ToString();
             string cachedApps = JsonSerializer.Serialize(
@@ -288,19 +278,7 @@ public sealed class SocketAdapterTests
                 Type = "clear-cache"
             });
 
-            JsonElement clearReply;
-            using (var replyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-            {
-                while (true)
-                {
-                    JsonElement message = await clearClient.ReadAsync(replyTimeout.Token);
-                    if (message.TryGetProperty("id", out JsonElement id) && id.GetString() == "clear-during-check")
-                    {
-                        clearReply = message;
-                        break;
-                    }
-                }
-            }
+            JsonElement clearReply = await clearClient.ReadReplyAsync("clear-during-check", TimeSpan.FromSeconds(5));
 
             Assert.That(clearReply.GetProperty("success").GetBoolean(), Is.False, clearReply.ToString());
             Assert.That(
@@ -310,18 +288,8 @@ public sealed class SocketAdapterTests
             Assert.That(File.Exists(marker), Is.True);
 
             handler.Release.TrySetResult();
-            using (var statusTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-            {
-                while (true)
-                {
-                    JsonElement message = await checkClient.ReadAsync(statusTimeout.Token);
-                    if (message.TryGetProperty("id", out JsonElement id) && id.GetString() == statusId)
-                    {
-                        Assert.That(message.GetProperty("success").GetBoolean(), Is.True, message.ToString());
-                        break;
-                    }
-                }
-            }
+            JsonElement message = await checkClient.ReadReplyAsync(statusId, TimeSpan.FromSeconds(5));
+            Assert.That(message.GetProperty("success").GetBoolean(), Is.True, message.ToString());
         }
         finally
         {
@@ -410,6 +378,23 @@ public sealed class SocketAdapterTests
             await _stream.ReadExactlyAsync(payload, cancellationToken);
             using var document = JsonDocument.Parse(payload);
             return document.RootElement.Clone();
+        }
+
+        internal async Task<JsonElement> ReadReplyAsync(
+            string id,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
+            using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(timeout);
+            while (true)
+            {
+                JsonElement message = await ReadAsync(limit.Token);
+                if (message.TryGetProperty("id", out JsonElement key) && key.GetString() == id)
+                {
+                    return message;
+                }
+            }
         }
 
         public ValueTask DisposeAsync()

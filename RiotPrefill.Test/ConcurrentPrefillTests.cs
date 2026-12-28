@@ -291,12 +291,7 @@ public sealed class ConcurrentPrefillTests
         {
             id ??= Guid.NewGuid().ToString();
             await _client.SendAsync(new CommandRequest { Id = id, Type = type, Parameters = parameters });
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while (true)
-            {
-                var message = await _client.ReadAsync(timeout.Token);
-                if (message.TryGetProperty("id", out var key) && key.GetString() == id) return message;
-            }
+            return await _client.ReadReplyAsync(id, TimeSpan.FromSeconds(10));
         }
 
         internal async Task<JsonElement> TerminalAsync(string id)
