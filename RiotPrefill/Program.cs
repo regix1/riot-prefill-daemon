@@ -89,14 +89,14 @@ namespace RiotPrefill
                 {
                     e.Cancel = true;
                     Console.WriteLine("\nShutdown signal received...");
-                    cts.Cancel();
+                    try { cts.Cancel(); } catch (ObjectDisposedException) { }
                 };
 
                 // Docker stops a container with this signal. Without a handler the process ends at once.
                 using PosixSignalRegistration stopSignal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
                 {
                     context.Cancel = true;
-                    cts.Cancel();
+                    try { cts.Cancel(); } catch (ObjectDisposedException) { }
                 });
 
                 // Optional max-lifetime self-shutdown. If PREFILL_MAX_LIFETIME_SECONDS is a positive
