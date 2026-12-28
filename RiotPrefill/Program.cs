@@ -7,6 +7,9 @@ namespace RiotPrefill
 {
     public static class Program
     {
+        // Held for the process lifetime so SIGTERM stays handled while the runtime exits.
+        private static PosixSignalRegistration? _stopSignal;
+
         public static async Task<int> Main()
         {
             // The first CLI argument selects the mode:
@@ -93,11 +96,11 @@ namespace RiotPrefill
                 };
 
                 // Docker stops a container with this signal. Without a handler the process ends at once.
-                using PosixSignalRegistration stopSignal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                Interlocked.Exchange(ref _stopSignal, PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
                 {
                     context.Cancel = true;
                     try { cts.Cancel(); } catch (ObjectDisposedException) { }
-                });
+                }))?.Dispose();
 
                 // Optional max-lifetime self-shutdown. If PREFILL_MAX_LIFETIME_SECONDS is a positive
                 // integer, schedule a one-shot timer that cancels the host CTS so the daemon exits cleanly.
